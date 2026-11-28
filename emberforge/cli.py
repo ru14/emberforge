@@ -1,4 +1,4 @@
-"""Command line: `emberforge spec`, `emberforge test` and `emberforge budget`."""
+"""Command line: `emberforge spec`, `scenarios`, `test` and `budget`."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("spec", help="turn a requirements file into an OpenAPI spec and acceptance criteria")
     sp.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
 
+    sc = sub.add_parser("scenarios", help="write and lock acceptance scenarios for a spec run")
+    sc.add_argument("run_id", help="a run made by `emberforge spec` (its folder holds spec.yaml)")
+
     sub.add_parser("budget", help="show spending against the budget")
     args = p.parse_args(argv)
 
@@ -36,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "spec":
         return _spec(args.requirements, settings)
+    if args.cmd == "scenarios":
+        return _scenarios(args.run_id, settings)
 
     if args.sandbox == "local" and not args.unsafe_local:
         p.error("--sandbox local runs code without isolation; add --unsafe-local for code you trust")
@@ -71,6 +76,36 @@ def _spec(requirements: Path, settings: Settings) -> int:
     for w in check.warnings:
         print(f"  warning: {w}")
     print(f"Cost: ${cost['cost_usd']:.4f} over {cost['calls']} call(s)")
+    return 0
+
+
+def _scenarios(run_id: str, settings: Settings) -> int:
+    import json
+
+    import yaml
+
+    from .gateway import Gateway
+    from .schemas import SpecBundle
+    from .testforge.scenariogen import generate_scenarios, lock_scenarios
+
+    store = Store(settings.home)
+    run_dir = store.runs_dir / run_id
+    if not (run_dir / "spec.yaml").exists():
+        print(f"No spec.yaml in {run_dir}; run `emberforge spec` first.", file=sys.stderr)
+        return 2
+    bundle = SpecBundle(openapi=yaml.safe_load((run_dir / "spec.yaml").read_text()),
+                        criteria=json.loads((run_dir / "criteria.json").read_text()))
+    before = store.run_cost(run_id)["cost_usd"]
+    try:
+        sfile = generate_scenarios(Gateway(settings, store), run_id=run_id, bundle=bundle)
+        visible, hidden = lock_scenarios(store, run_id, run_dir, sfile)
+    except (EmberForgeError, ValueError) as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    n_vis = len(json.loads(visible.read_text())["scenarios"])
+    n_hid = len(json.loads(hidden.read_text())["scenarios"])
+    print(f"Scenarios: {n_vis} visible, {n_hid} hidden, locked in {run_dir}")
+    print(f"Cost: ${store.run_cost(run_id)['cost_usd'] - before:.4f}")
     return 0
 
 

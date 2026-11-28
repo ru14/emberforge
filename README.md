@@ -17,6 +17,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/prompts/` | Model instructions, one file per stage |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
+| `emberforge/testforge/scenariogen.py` | Writes scenarios from the contract before any code exists, splits them visible/hidden, and locks them |
 | `emberforge/repairforge.py` | Asks the model for a fix and applies it |
 | `emberforge/validation/patch_validator.py` | Decides what a fix may touch: `.py` app files only, never tests or infrastructure |
 | `emberforge/reporting/report_generator.py` | Writes `report.json` and `report.md` for each run |
@@ -26,7 +27,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-CodeForge (spec to code) and the scenario generator are not built yet, and SpecForge is not yet wired into a full run.
+CodeForge (spec to code) is not built yet, and SpecForge and the scenario generator are not yet wired into a full run.
 
 ## Two kinds of tests
 
@@ -52,7 +53,13 @@ Turn requirements into a spec (one model call, plus one retry if the spec fails 
 .venv/bin/python -m emberforge spec examples/requirements/todo.md
 ```
 
-This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run folder.
+This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run folder. Then write and lock the acceptance scenarios for that run (one model call, plus one retry):
+
+```bash
+.venv/bin/python -m emberforge scenarios <run id>
+```
+
+The generator sees only the spec and criteria, never code. Its output is checked (every criterion covered, every step on a real endpoint, variables saved before use), split so each test category appears in both the visible and hidden sets, written read-only as `scenarios.visible.json` and `scenarios.hidden.json`, and fingerprinted in the run store. Hidden validation refuses to run if either file has changed.
 
 Check spending at any time:
 

@@ -11,7 +11,6 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from .exceptions import ContractViolation
 from .gateway import Gateway
 from .schemas import Requirements, SpecBundle, SpecCheck
 from .validation.contract_validator import check_spec
@@ -29,37 +28,25 @@ def load_requirements(path: Path) -> Requirements:
     return Requirements(text=text, source=str(path))
 
 
-def _parse(answer: object) -> tuple[SpecBundle | None, SpecCheck]:
+def _parse(answer: object) -> tuple[tuple[SpecBundle, SpecCheck] | None, list[str]]:
     try:
         bundle = SpecBundle.model_validate(answer)
     except ValidationError as exc:
-        problems = [f"{'.'.join(str(p) for p in e['loc']) or '(root)'}: {e['msg']}"
-                    for e in exc.errors()[:10]]
-        return None, SpecCheck(problems=["the answer does not match the required JSON shape", *problems])
-    return bundle, check_spec(bundle)
+        return None, ["the answer does not match the required JSON shape",
+                      *(f"{'.'.join(str(p) for p in e['loc']) or '(root)'}: {e['msg']}"
+                        for e in exc.errors()[:10])]
+    check = check_spec(bundle)
+    return (bundle, check), check.problems
 
 
 def generate_spec(gateway: Gateway, *, run_id: str, requirements: Requirements,
                   max_attempts: int = MAX_ATTEMPTS) -> tuple[SpecBundle, SpecCheck]:
     """Return a spec that passes the contract check, or raise ContractViolation."""
-    system = (PROMPTS / "spec.md").read_text()
-    user = f"Requirements:\n\n{requirements.text}"
-    check = SpecCheck()
-    for attempt in range(1, max_attempts + 1):
-        prompt = user if attempt == 1 else (
-            f"{user}\n\nYour previous answer was rejected. Fix every problem below and return the "
-            "complete corrected JSON:\n" + "\n".join(f"- {p}" for p in check.problems))
-        try:
-            answer = gateway.chat_json(run_id=run_id, stage=f"spec-{attempt}", system=system,
-                                       user=prompt, max_tokens=MAX_OUTPUT_TOKENS)
-        except ValueError as exc:  # not JSON at all
-            bundle, check = None, SpecCheck(problems=[f"the answer is not valid JSON: {exc}"])
-        else:
-            bundle, check = _parse(answer)
-        if bundle is not None and check.ok:
-            return bundle, check
-    raise ContractViolation(f"SpecForge gave up after {max_attempts} attempts:\n"
-                            + "\n".join(f"- {p}" for p in check.problems))
+    return gateway.ask_checked(
+        run_id=run_id, stage="spec", label="SpecForge",
+        system=(PROMPTS / "spec.md").read_text(),
+        user=f"Requirements:\n\n{requirements.text}",
+        parse=_parse, max_attempts=max_attempts, max_tokens=MAX_OUTPUT_TOKENS)
 
 
 def save_spec(bundle: SpecBundle, check: SpecCheck, run_dir: Path) -> None:
