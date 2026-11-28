@@ -1,0 +1,108 @@
+{
+  "auth": {"header": "Authorization", "value": "Bearer test-token-alice"},
+  "scenarios": [
+    {
+      "name": "create todo returns it with defaults",
+      "tags": ["functional", "positive"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"title": "buy milk"},
+         "expect": {"status": 201, "json_subset": {"title": "buy milk", "done": false, "owner": "alice"}}}
+      ]
+    },
+    {
+      "name": "created todo can be read back",
+      "tags": ["functional", "business-logic"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"title": "write tests"}, "expect": {"status": 201}, "save": {"id": "id"}},
+        {"method": "GET", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "expect": {"status": 200, "json_subset": {"title": "write tests"}}}
+      ]
+    },
+    {
+      "name": "list shows only my todos",
+      "tags": ["authorization", "business-logic"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-bob"},
+         "json": {"title": "bob's"}, "expect": {"status": 201}},
+        {"method": "GET", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+         "expect": {"status": 200, "json_each_subset": {"owner": "alice"}}}
+      ]
+    },
+    {
+      "name": "missing token is rejected",
+      "tags": ["authentication", "negative"],
+      "steps": [{"method": "GET", "path": "/todos", "expect": {"status": 401}}]
+    },
+    {
+      "name": "invalid token is rejected",
+      "tags": ["authentication", "negative"],
+      "steps": [{"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer nope"},
+                 "json": {"title": "x"}, "expect": {"status": 401}}]
+    },
+    {
+      "name": "unknown todo returns 404",
+      "tags": ["error-handling", "negative"],
+      "steps": [{"method": "GET", "path": "/todos/99999", "headers": {"Authorization": "Bearer test-token-alice"},
+                 "expect": {"status": 404}}]
+    },
+    {
+      "name": "empty title is rejected",
+      "tags": ["boundary", "negative"],
+      "steps": [{"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+                 "json": {"title": ""}, "expect": {"status": 422}}]
+    },
+    {
+      "name": "title of 101 characters is rejected",
+      "tags": ["boundary", "negative"],
+      "steps": [{"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+                 "json": {"title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                 "expect": {"status": 422}}]
+    },
+    {
+      "name": "mark todo done",
+      "tags": ["functional", "business-logic"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"title": "ship it"}, "expect": {"status": 201}, "save": {"id": "id"}},
+        {"method": "PATCH", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"done": true}, "expect": {"status": 200, "json_subset": {"done": true, "title": "ship it"}}}
+      ]
+    },
+    {
+      "name": "cannot update someone else's todo",
+      "tags": ["authorization", "negative"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-bob"},
+         "json": {"title": "bob's plan"}, "expect": {"status": 201}, "save": {"id": "id"}},
+        {"method": "PATCH", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"done": true}, "expect": {"status": 403}}
+      ]
+    },
+    {
+      "name": "cannot delete someone else's todo",
+      "tags": ["authorization", "negative"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-bob"},
+         "json": {"title": "bob's secret"}, "expect": {"status": 201}, "save": {"id": "id"}},
+        {"method": "DELETE", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "expect": {"status": 403}},
+        {"method": "GET", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-bob"},
+         "expect": {"status": 200}}
+      ]
+    },
+    {
+      "name": "deleted todo is gone",
+      "tags": ["functional", "business-logic"],
+      "steps": [
+        {"method": "POST", "path": "/todos", "headers": {"Authorization": "Bearer test-token-alice"},
+         "json": {"title": "temp"}, "expect": {"status": 201}, "save": {"id": "id"}},
+        {"method": "DELETE", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "expect": {"status": 204}},
+        {"method": "GET", "path": "/todos/{id}", "headers": {"Authorization": "Bearer test-token-alice"},
+         "expect": {"status": 404}}
+      ]
+    }
+  ]
+}
