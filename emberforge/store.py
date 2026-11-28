@@ -1,0 +1,77 @@
+"""Run store: SQLite for runs and the model-call ledger, plus one folder per run."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT
+);
+CREATE TABLE IF NOT EXISTS model_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    stage TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL
+);
+"""
+
+
+class Store:
+    def __init__(self, home: Path):
+        self.home = Path(home)
+        self.home.mkdir(parents=True, exist_ok=True)
+        self.runs_dir = self.home / "runs"
+        self.runs_dir.mkdir(exist_ok=True)
+        self.db = sqlite3.connect(self.home / "emberforge.db")
+        self.db.executescript(SCHEMA)
+
+    # runs -----------------------------------------------------------------
+    def new_run(self) -> tuple[str, Path]:
+        run_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        run_dir = self.runs_dir / run_id
+        run_dir.mkdir()
+        self.db.execute(
+            "INSERT INTO runs (id, created_at, status) VALUES (?, ?, ?)",
+            (run_id, time.time(), "running"),
+        )
+        self.db.commit()
+        return run_id, run_dir
+
+    def finish_run(self, run_id: str, status: str, summary: dict) -> None:
+        self.db.execute(
+            "UPDATE runs SET status = ?, summary = ? WHERE id = ?",
+            (status, json.dumps(summary), run_id),
+        )
+        self.db.commit()
+
+    # model-call ledger ----------------------------------------------------
+    def record_call(self, run_id: str | None, stage: str, input_tokens: int,
+                    output_tokens: int, cost_usd: float) -> None:
+        self.db.execute(
+            "INSERT INTO model_calls (run_id, stage, created_at, input_tokens, output_tokens, cost_usd)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, stage, time.time(), input_tokens, output_tokens, cost_usd),
+        )
+        self.db.commit()
+
+    def total_spent(self) -> float:
+        (total,) = self.db.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM model_calls").fetchone()
+        return float(total)
+
+    def run_cost(self, run_id: str) -> dict:
+        calls, tin, tout, cost = self.db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),"
+            " COALESCE(SUM(cost_usd),0) FROM model_calls WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return {"calls": calls, "input_tokens": tin, "output_tokens": tout, "cost_usd": round(cost, 6)}
