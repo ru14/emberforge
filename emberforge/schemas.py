@@ -28,8 +28,19 @@ class AcceptanceCriterion(_Model):
 
 
 class SpecBundle(_Model):
+    model_config = ConfigDict(extra="ignore")  # tolerate extra keys from the model
     openapi: dict[str, Any]
-    criteria: list[AcceptanceCriterion]
+    criteria: list[AcceptanceCriterion] = Field(min_length=1)
+
+
+class SpecCheck(_Model):
+    """Outcome of checking a spec. Problems block the pipeline; warnings are reported only."""
+    problems: list[str] = []
+    warnings: list[str] = []
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
 
 
 # Scenarios -------------------------------------------------------------------------

@@ -21,6 +21,12 @@ from .exceptions import SandboxError
 
 CONTAINER_PORT = 8000
 
+# OrbStack and Docker Desktop install the CLI here; a shell opened before the install
+# may not have these on PATH yet.
+for _extra in (Path.home() / ".orbstack" / "bin", Path("/usr/local/bin"), Path("/opt/homebrew/bin")):
+    if _extra.is_dir() and str(_extra) not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(_extra)
+
 
 def wait_until_healthy(base_url: str, timeout: float = 30.0, path: str = "/openapi.json") -> None:
     deadline = time.monotonic() + timeout

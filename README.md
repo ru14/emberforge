@@ -12,6 +12,9 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 
 | Module | Role |
 |---|---|
+| `emberforge/specforge.py` | Requirements to OpenAPI spec and numbered acceptance criteria (one model call, one retry) |
+| `emberforge/validation/contract_validator.py` | Checks a spec without the model: valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints |
+| `emberforge/prompts/` | Model instructions, one file per stage |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
 | `emberforge/repairforge.py` | Asks the model for a fix and applies it |
@@ -23,7 +26,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-SpecForge and CodeForge (requirements to spec to code) are not built yet.
+CodeForge (spec to code) and the scenario generator are not built yet, and SpecForge is not yet wired into a full run.
 
 ## Two kinds of tests
 
@@ -43,6 +46,14 @@ cp .env.example .env   # then fill in the Muse Ember settings
 
 The sample in `examples/todo_api` has two deliberate bugs, so the first run fails. Without model settings, the run stops before repairing and still writes a report to `.emberforge/runs/<run id>/report.md`.
 
+Turn requirements into a spec (one model call, plus one retry if the spec fails the checks):
+
+```bash
+.venv/bin/python -m emberforge spec examples/requirements/todo.md
+```
+
+This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run folder.
+
 Check spending at any time:
 
 ```bash
@@ -51,7 +62,7 @@ Check spending at any time:
 
 ## Sandbox
 
-Generated code runs in Docker by default, with no extra privileges, a read-only file system, memory, CPU and process limits, a non-root user, and a port bound to 127.0.0.1 only. The container can still reach the internet; blocking that needs the test runner inside the same isolated Docker network, which is not built yet.
+Generated code runs in Docker by default (Docker Desktop or OrbStack; EmberForge also looks in `~/.orbstack/bin`), with no extra privileges, a read-only file system, memory, CPU and process limits, a non-root user, and a port bound to 127.0.0.1 only. The container can still reach the internet; blocking that needs the test runner inside the same isolated Docker network, which is not built yet.
 
 Without Docker you can run code you trust (such as the sample) as a local process:
 
