@@ -4,8 +4,8 @@
    It never sees code, so the tests cannot simply mirror an implementation's bugs.
 2. The scenarios are checked without the model: every criterion covered, every step on a
    real endpoint, variables saved before use, tags from a fixed list, names unique.
-3. They are split into a visible and a hidden set, so that each test category with two or
-   more scenarios has at least one in each set.
+3. They are split into a visible and a hidden set (about 30% hidden) so that every
+   acceptance criterion keeps a visible scenario and each test category appears in both.
 4. Both sets are written to the run folder, made read-only, and fingerprinted in the run
    store. verify_locks() must pass before hidden validation runs.
 """
@@ -25,15 +25,13 @@ from ..schemas import AuthHeader, Scenario, ScenarioFile, SpecBundle
 from ..store import Store
 from ..validation.contract_validator import operations
 from .fixtures import bearer
+from .scenarios import BALANCED_TAGS, assign_hidden  # noqa: F401 (BALANCED_TAGS re-exported)
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
 MAX_OUTPUT_TOKENS = 12000
 
 TAGS = {"functional", "positive", "negative", "authentication", "authorization",
         "boundary", "validation", "error-handling", "business-logic"}
-# Categories that must appear in both the visible and the hidden set when possible.
-BALANCED_TAGS = ("authentication", "authorization", "boundary", "validation",
-                 "error-handling", "business-logic")
 
 VISIBLE_FILE = "scenarios.visible.json"
 HIDDEN_FILE = "scenarios.hidden.json"
@@ -124,41 +122,9 @@ def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
 
 # visible / hidden split --------------------------------------------------------------
 
-def _digest(name: str) -> bytes:
-    return hashlib.sha256(name.encode()).digest()
-
-
 def balanced_split(scenarios: list[Scenario]) -> list[Scenario]:
-    """Return the scenarios with `hidden` set on every one.
-
-    Starts from the stable hash split (explicit choices are kept), then moves scenarios
-    so each balanced category with 2+ scenarios appears in both sets. Deterministic.
-    """
-    from .scenarios import is_hidden
-
-    explicit = {s.name for s in scenarios if s.hidden is not None}
-    hidden = {s.name: is_hidden(s) for s in scenarios}
-
-    for _ in range(3):  # a move for one tag can upset another; settle in a few passes
-        changed = False
-        for tag in BALANCED_TAGS:
-            group = sorted((s for s in scenarios if tag in s.tags), key=lambda s: _digest(s.name))
-            movable = [s for s in group if s.name not in explicit]
-            if len(group) < 2 or not movable:
-                continue
-            if not any(hidden[s.name] for s in group):
-                hidden[movable[0].name], changed = True, True
-            elif all(hidden[s.name] for s in group):
-                hidden[movable[-1].name], changed = False, True
-        if not changed:
-            break
-
-    if len(scenarios) >= 2:  # never leave either set empty
-        ordered = sorted((s for s in scenarios if s.name not in explicit), key=lambda s: _digest(s.name))
-        if ordered and not any(hidden.values()):
-            hidden[ordered[0].name] = True
-        if ordered and all(hidden.values()):
-            hidden[ordered[-1].name] = False
+    """Return the scenarios with `hidden` set on every one (rules in scenarios.assign_hidden)."""
+    hidden = assign_hidden(scenarios)
     return [s.model_copy(update={"hidden": hidden[s.name]}) for s in scenarios]
 
 

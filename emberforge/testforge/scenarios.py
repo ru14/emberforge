@@ -44,21 +44,75 @@ def dump(scenarios: list[Scenario]) -> str:
                       indent=2)
 
 
+# Categories that should appear in both the visible and the hidden set when possible.
+BALANCED_TAGS = ("authentication", "authorization", "boundary", "validation",
+                 "error-handling", "business-logic")
+
+
+def _digest(name: str) -> bytes:
+    return hashlib.sha256(name.encode()).digest()
+
+
 def is_hidden(scenario: Scenario) -> bool:
-    """Stable split: the same scenario always lands in the same set.
+    """A single scenario's hash vote (used when no split context is available).
 
     An explicit "hidden": true/false in the scenario overrides the hash.
     """
     if scenario.hidden is not None:
         return scenario.hidden
-    digest = hashlib.sha256(scenario.name.encode()).digest()
-    return digest[0] % 100 < HIDDEN_PERCENT
+    return int.from_bytes(_digest(scenario.name)[:8], "big") % 100 < HIDDEN_PERCENT
+
+
+def assign_hidden(scenarios: list[Scenario]) -> dict[str, bool]:
+    """Decide which scenarios are hidden. Deterministic for a given set of scenarios.
+
+    1. Explicit "hidden" values are kept.
+    2. The others are taken in a fixed order (hash of the name) and hidden until
+       HIDDEN_PERCENT of all scenarios are hidden...
+    3. ...but never one whose hiding would leave any of its acceptance criteria with no
+       visible scenario: RepairForge must be able to see every behaviour it is judged on.
+       Hidden tests are held-out variants, not unseen requirements.
+    4. Each balanced category with 2+ scenarios gets at least one hidden and one visible
+       scenario where rule 3 allows.
+    """
+    explicit = {s.name: s.hidden for s in scenarios if s.hidden is not None}
+    hidden = {s.name: bool(explicit.get(s.name, False)) for s in scenarios}
+    order = sorted((s for s in scenarios if s.name not in explicit), key=lambda s: _digest(s.name))
+
+    def visible_for(criterion: str) -> int:
+        return sum(1 for s in scenarios if criterion in s.criteria and not hidden[s.name])
+
+    def can_hide(s: Scenario) -> bool:
+        return not hidden[s.name] and all(visible_for(c) >= 2 for c in s.criteria)
+
+    target = round(len(scenarios) * HIDDEN_PERCENT / 100)
+    if len(scenarios) >= 2:
+        target = max(target, 1)
+    for s in order:
+        if sum(hidden.values()) >= target:
+            break
+        if can_hide(s):
+            hidden[s.name] = True
+
+    for tag in BALANCED_TAGS:
+        group = [s for s in scenarios if tag in s.tags]
+        movable = [s for s in order if tag in s.tags]
+        if len(group) < 2:
+            continue
+        if not any(hidden[s.name] for s in group):
+            for s in movable:
+                if can_hide(s):
+                    hidden[s.name] = True
+                    break
+        elif all(hidden[s.name] for s in group) and movable:
+            hidden[movable[-1].name] = False
+    return hidden
 
 
 def split(scenarios: list[Scenario]) -> tuple[list[Scenario], list[Scenario]]:
-    visible = [s for s in scenarios if not is_hidden(s)]
-    hidden = [s for s in scenarios if is_hidden(s)]
-    return visible, hidden
+    hidden = assign_hidden(scenarios)
+    return ([s for s in scenarios if not hidden[s.name]],
+            [s for s in scenarios if hidden[s.name]])
 
 
 def _fill(value: Any, saved: dict) -> Any:

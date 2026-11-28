@@ -197,3 +197,28 @@ def test_prompt_matches_the_checks():
         assert tag in prompt
     for needle in ["test-token-alice", "test-token-bob", "test-token-invalid", "json_each_subset", "save"]:
         assert needle in prompt
+
+
+def test_hides_thirty_percent_exactly():
+    out = sg.balanced_split([Scenario.model_validate(sc(f"case {i}")) for i in range(60)])
+    assert sum(s.hidden for s in out) == 18
+
+
+def test_every_criterion_keeps_a_visible_scenario():
+    """Hidden tests are held-out variants: RepairForge must see every behaviour it is judged on."""
+    scenarios = [Scenario.model_validate(sc(f"ac{c} case {i}", criteria=[f"AC-{c}"]))
+                 for c in range(1, 21) for i in range(1 + c % 3)]  # 1, 2 or 3 scenarios per criterion
+    out = sg.balanced_split(scenarios)
+    for c in range(1, 21):
+        group = [s for s in out if f"AC-{c}" in s.criteria]
+        assert any(not s.hidden for s in group), f"AC-{c} has no visible scenario"
+        if len(group) == 1:
+            assert not group[0].hidden
+    assert any(s.hidden for s in out)
+
+
+def test_multi_criteria_scenarios_respect_every_criterion():
+    only = Scenario.model_validate(sc("only one for AC-2", criteria=["AC-1", "AC-2"]))
+    others = [Scenario.model_validate(sc(f"AC-1 case {i}", criteria=["AC-1"])) for i in range(5)]
+    out = {s.name: s.hidden for s in sg.balanced_split([only, *others])}
+    assert out["only one for AC-2"] is False
