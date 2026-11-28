@@ -1,0 +1,200 @@
+import copy
+import importlib.util
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+
+from emberforge.exceptions import ContractViolation
+from emberforge.gateway import Gateway
+from emberforge.schemas import Requirements, SpecBundle
+from emberforge.specforge import generate_spec, load_requirements, save_spec
+from emberforge.store import Store
+from emberforge.validation.contract_validator import check_spec
+
+ROOT = Path(__file__).resolve().parents[1]
+
+TODO_SCHEMA = {"type": "object", "properties": {"id": {"type": "integer"}, "title": {"type": "string"}}}
+GOOD_SPEC = {
+    "openapi": "3.1.0",
+    "info": {"title": "Todo API", "version": "1.0.0"},
+    "components": {"securitySchemes": {"BearerAuth": {"type": "http", "scheme": "bearer"}}},
+    "paths": {
+        "/todos": {
+            "post": {
+                "operationId": "create_todo", "summary": "Create a todo",
+                "security": [{"BearerAuth": []}],
+                "requestBody": {"content": {"application/json": {"schema": TODO_SCHEMA}}},
+                "responses": {"201": {"description": "Created"}, "401": {"description": "No token"},
+                              "422": {"description": "Invalid"}},
+            },
+        },
+        "/todos/{todo_id}": {
+            "get": {
+                "operationId": "get_todo", "summary": "Read a todo",
+                "security": [{"BearerAuth": []}],
+                "parameters": [{"name": "todo_id", "in": "path", "required": True,
+                                "schema": {"type": "integer"}}],
+                "responses": {"200": {"description": "OK"}, "401": {"description": "No token"},
+                              "404": {"description": "Missing"}, "422": {"description": "Invalid"}},
+            },
+        },
+    },
+}
+GOOD_CRITERIA = [
+    {"id": "AC-1", "text": "Creating a todo returns 201", "endpoints": ["POST /todos"]},
+    {"id": "AC-2", "text": "An unknown todo returns 404", "endpoints": ["GET /todos/{todo_id}"]},
+]
+
+
+def bundle(spec=None, criteria=None) -> SpecBundle:
+    return SpecBundle(openapi=spec or copy.deepcopy(GOOD_SPEC), criteria=criteria or GOOD_CRITERIA)
+
+
+def broken(mutate) -> dict:
+    spec = copy.deepcopy(GOOD_SPEC)
+    mutate(spec)
+    return spec
+
+
+# contract checks ---------------------------------------------------------------------
+def test_good_spec_passes():
+    check = check_spec(bundle())
+    assert check.ok, check.problems
+    assert check.warnings == []
+
+
+def test_real_fastapi_spec_passes():
+    """The sample app's own generated document must satisfy the rules SpecForge is held to."""
+    path = ROOT / "examples" / "todo_api" / "app" / "main.py"
+    spec_ = importlib.util.spec_from_file_location("sample_main", path)
+    module = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(module)
+    check = check_spec(bundle(spec=module.app.openapi(), criteria=[
+        {"id": "AC-1", "text": "list", "endpoints": ["GET /todos"]}]))
+    assert check.ok, check.problems
+    assert any("DELETE /todos/{todo_id}" in w for w in check.warnings)  # uncovered: warning only
+
+
+@pytest.mark.parametrize("mutate, expected", [
+    (lambda s: s.update(openapi="2.0"), "3.0.x or 3.1.x"),
+    (lambda s: s["info"].pop("version"), "invalid OpenAPI"),
+    (lambda s: s.update(paths={}), "no operations"),
+    (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("201"), "no 2xx"),
+    (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("401"), "401"),
+    (lambda s: s["paths"]["/todos/{todo_id}"]["get"]["responses"].pop("404"), "404"),
+    (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("422"), "neither a 400 nor a 422"),
+    (lambda s: s["components"].pop("securitySchemes"), "not defined"),
+])
+def test_spec_problems_are_caught(mutate, expected):
+    check = check_spec(bundle(spec=broken(mutate)))
+    assert not check.ok
+    assert any(expected in p for p in check.problems), check.problems
+
+
+def test_global_security_is_honoured():
+    def make_global(s):
+        s["security"] = [{"BearerAuth": []}]
+        del s["paths"]["/todos"]["post"]["security"]
+        s["paths"]["/todos"]["post"]["responses"].pop("401")
+    check = check_spec(bundle(spec=broken(make_global)))
+    assert any("POST /todos: is protected" in p for p in check.problems)
+
+
+@pytest.mark.parametrize("criteria, expected", [
+    ([{"id": "AC-1", "text": "x", "endpoints": ["GET /nope"]}], "not in the spec"),
+    ([{"id": "AC-1", "text": "x", "endpoints": []}], "not linked"),
+    ([{"id": "AC-1", "text": "x", "endpoints": ["POST /todos"]},
+      {"id": "AC-1", "text": "y", "endpoints": ["POST /todos"]}], "duplicate"),
+])
+def test_criteria_problems_are_caught(criteria, expected):
+    check = check_spec(bundle(criteria=criteria))
+    assert any(expected in p for p in check.problems), check.problems
+
+
+def test_endpoint_references_are_normalised():
+    check = check_spec(bundle(criteria=[
+        {"id": "AC-1", "text": "x", "endpoints": ["post  /todos"]},
+        {"id": "AC-2", "text": "y", "endpoints": ["GET /todos/{todo_id}"]}]))
+    assert check.ok, check.problems
+
+
+def test_uncovered_endpoint_is_a_warning():
+    check = check_spec(bundle(criteria=[GOOD_CRITERIA[0]]))
+    assert check.ok
+    assert check.warnings == ["GET /todos/{todo_id}: no acceptance criterion covers this endpoint"]
+
+
+# SpecForge with a stand-in model -------------------------------------------------------
+def scripted_gateway(make_settings, tmp_path, answers: list[str]):
+    """Gateway whose model returns `answers` in order; records the prompts it was sent."""
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content)["messages"][1]["content"])
+        content = answers[len(sent) - 1]
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}],
+                                         "usage": {"prompt_tokens": 100, "completion_tokens": 100}})
+    store = Store(tmp_path)
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return Gateway(make_settings(), store, client=client), sent, store
+
+
+REQS = Requirements(text="Users manage their own todos.")
+GOOD_ANSWER = json.dumps({"openapi": GOOD_SPEC, "criteria": GOOD_CRITERIA})
+
+
+def test_good_answer_first_time(make_settings, tmp_path):
+    gw, sent, store = scripted_gateway(make_settings, tmp_path, [GOOD_ANSWER])
+    result, check = generate_spec(gw, run_id="r", requirements=REQS)
+    assert check.ok and len(result.criteria) == 2
+    assert len(sent) == 1 and "Users manage their own todos." in sent[0]
+    assert store.run_cost("r")["calls"] == 1
+
+
+def test_bad_answer_is_retried_with_the_problems(make_settings, tmp_path):
+    bad = json.dumps({"openapi": broken(lambda s: s["paths"]["/todos"]["post"]["responses"].pop("401")),
+                      "criteria": GOOD_CRITERIA})
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [bad, GOOD_ANSWER])
+    _, check = generate_spec(gw, run_id="r", requirements=REQS)
+    assert check.ok and len(sent) == 2
+    assert "previous answer was rejected" in sent[1] and "does not declare a 401" in sent[1]
+
+
+@pytest.mark.parametrize("first", ["not json", json.dumps({"openapi": GOOD_SPEC}),
+                                   json.dumps({"openapi": GOOD_SPEC, "criteria": []})])
+def test_malformed_answers_are_retried(first, make_settings, tmp_path):
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [first, GOOD_ANSWER])
+    generate_spec(gw, run_id="r", requirements=REQS)
+    assert len(sent) == 2
+
+
+def test_gives_up_after_two_attempts(make_settings, tmp_path):
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, ["not json", "still not json", GOOD_ANSWER])
+    with pytest.raises(ContractViolation, match="gave up after 2 attempts"):
+        generate_spec(gw, run_id="r", requirements=REQS)
+    assert len(sent) == 2  # never a third call
+
+
+def test_save_spec_writes_files(tmp_path):
+    b = bundle()
+    save_spec(b, check_spec(b), tmp_path)
+    assert yaml.safe_load((tmp_path / "spec.yaml").read_text())["info"]["title"] == "Todo API"
+    assert [c["id"] for c in json.loads((tmp_path / "criteria.json").read_text())] == ["AC-1", "AC-2"]
+    assert json.loads((tmp_path / "spec-check.json").read_text())["problems"] == []
+
+
+def test_requirements_loading(tmp_path):
+    assert "bearer token" in load_requirements(ROOT / "examples" / "requirements" / "todo.md").text
+    (tmp_path / "empty.md").write_text("  \n")
+    with pytest.raises(ValueError):
+        load_requirements(tmp_path / "empty.md")
+
+
+def test_prompt_matches_the_validator():
+    """The prompt must ask for every response the validator requires."""
+    prompt = (ROOT / "emberforge" / "prompts" / "spec.md").read_text()
+    for needle in ["3.1.0", "401", "404", "422", "BearerAuth", "AC-1", "METHOD /path"]:
+        assert needle in prompt

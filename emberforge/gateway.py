@@ -6,19 +6,17 @@ Adjust `_post` if the hackathon API differs.
 from __future__ import annotations
 
 import json
+from typing import Any, Callable, TypeVar
 
 import httpx
 
 from .config import Settings
+from .exceptions import BudgetExceeded, ContractViolation, ModelNotConfigured
 from .store import Store
 
-
-class BudgetExceeded(RuntimeError):
-    pass
-
-
-class ModelNotConfigured(RuntimeError):
-    pass
+T = TypeVar("T")
+# A parser turns the model's JSON into a value, or lists what is wrong with it.
+Parser = Callable[[Any], "tuple[T | None, list[str]]"]
 
 
 def estimate_tokens(text: str) -> int:
@@ -83,6 +81,30 @@ class Gateway:
         if text.startswith("```"):
             text = text.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
         return json.loads(text)
+
+    def ask_checked(self, *, run_id: str | None, stage: str, label: str, system: str, user: str,
+                    parse: Parser, max_attempts: int = 2, max_tokens: int = 4096) -> T:
+        """Ask for JSON, check it with `parse`, and retry with the problems listed.
+
+        Makes at most `max_attempts` calls, then raises ContractViolation. Budget and
+        configuration errors are not retried.
+        """
+        problems: list[str] = []
+        for attempt in range(1, max_attempts + 1):
+            prompt = user if attempt == 1 else (
+                f"{user}\n\nYour previous answer was rejected. Fix every problem below and return "
+                "the complete corrected JSON:\n" + "\n".join(f"- {p}" for p in problems))
+            try:
+                answer = self.chat_json(run_id=run_id, stage=f"{stage}-{attempt}", system=system,
+                                        user=prompt, max_tokens=max_tokens)
+            except ValueError as exc:  # includes json.JSONDecodeError
+                value, problems = None, [f"the answer is not valid JSON: {exc}"]
+            else:
+                value, problems = parse(answer)
+            if value is not None and not problems:
+                return value
+        raise ContractViolation(f"{label} gave up after {max_attempts} attempts:\n"
+                                + "\n".join(f"- {p}" for p in problems))
 
     def _post(self, body: dict) -> dict:
         resp = self.client.post(

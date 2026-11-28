@@ -12,14 +12,22 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 
 | Module | Role |
 |---|---|
+| `emberforge/specforge.py` | Requirements to OpenAPI spec and numbered acceptance criteria (one model call, one retry) |
+| `emberforge/validation/contract_validator.py` | Checks a spec without the model: valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints |
+| `emberforge/prompts/` | Model instructions, one file per stage |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
-| `emberforge/repairforge.py` | Asks the model for a fix; only `.py` app files may change, never tests |
+| `emberforge/testforge/scenariogen.py` | Writes scenarios from the contract before any code exists, splits them visible/hidden, and locks them |
+| `emberforge/repairforge.py` | Asks the model for a fix and applies it |
+| `emberforge/validation/patch_validator.py` | Decides what a fix may touch: `.py` app files only, never tests or infrastructure |
+| `emberforge/reporting/report_generator.py` | Writes `report.json` and `report.md` for each run |
+| `emberforge/schemas.py` | Typed data passed between stages (scenarios, results, patches, reports) |
+| `emberforge/exceptions.py` | Every error the pipeline raises on purpose |
 | `emberforge/gateway.py` | The only path to the model; budget guard and cost ledger |
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-SpecForge and CodeForge (requirements to spec to code) are not built yet.
+CodeForge (spec to code) is not built yet, and SpecForge and the scenario generator are not yet wired into a full run.
 
 ## Two kinds of tests
 
@@ -39,6 +47,20 @@ cp .env.example .env   # then fill in the Muse Ember settings
 
 The sample in `examples/todo_api` has two deliberate bugs, so the first run fails. Without model settings, the run stops before repairing and still writes a report to `.emberforge/runs/<run id>/report.md`.
 
+Turn requirements into a spec (one model call, plus one retry if the spec fails the checks):
+
+```bash
+.venv/bin/python -m emberforge spec examples/requirements/todo.md
+```
+
+This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run folder. Then write and lock the acceptance scenarios for that run (one model call, plus one retry):
+
+```bash
+.venv/bin/python -m emberforge scenarios <run id>
+```
+
+The generator sees only the spec and criteria, never code. Its output is checked (every criterion covered, every step on a real endpoint, variables saved before use), split so each test category appears in both the visible and hidden sets, written read-only as `scenarios.visible.json` and `scenarios.hidden.json`, and fingerprinted in the run store. Hidden validation refuses to run if either file has changed.
+
 Check spending at any time:
 
 ```bash
@@ -47,7 +69,19 @@ Check spending at any time:
 
 ## Sandbox
 
-Generated code runs in Docker by default, with no extra privileges, a read-only file system, memory, CPU and process limits, a non-root user, and a port bound to 127.0.0.1 only. The container can still reach the internet; blocking that needs the test runner inside the same isolated Docker network, which is not built yet.
+Generated code runs in Docker by default (Docker Desktop or OrbStack; EmberForge also looks in `~/.orbstack/bin`). Every test round gets a fresh setup:
+
+```
+your Mac 127.0.0.1:<random port>  ->  relay container  ->  private network  ->  app container
+```
+
+- **App container:** attached only to a private Docker network created with `--internal`, so it cannot reach the internet, this Mac or your local network. It also runs with a read-only file system, no Linux privileges, a non-root user, and memory, CPU and process limits.
+- **Relay container:** a fixed 40-line forwarder (`emberforge/templates/relay/relay.py`) that passes traffic from 127.0.0.1 to the app's port and nothing else. It is our code, never the model's, and is locked down the same way.
+- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start.
+
+`docker build` still downloads packages while building the image. At that point only the fixed Dockerfile and package list are used; model-written code is copied in but not run.
+
+`tests/test_sandbox_network.py` checks all of this against real containers (it is skipped without Docker): the app cannot resolve or connect to internet addresses, this Mac or a local router, and a control check confirms the same probe does connect from the normal network.
 
 Without Docker you can run code you trust (such as the sample) as a local process:
 
@@ -69,4 +103,4 @@ The Muse Ember endpoint is assumed to be OpenAI-compatible (`POST {EMBER_API_BAS
 .venv/bin/python -m pytest -q
 ```
 
-`tests/test_loop.py` runs the whole loop on the sample with a stand-in model that returns a fix, and checks the run ends `verified`, the repair prompt never contained hidden tests, and the original sample was not modified.
+Unit tests are split by area: `test_budget.py`, `test_sandbox.py`, `test_repairforge.py` and `test_runner.py`. `tests/test_loop.py` runs the whole loop on the sample with a stand-in model that returns a fix, and checks the run ends `verified`, the repair prompt never contained hidden tests, and the original sample was not modified.

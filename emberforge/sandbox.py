@@ -17,11 +17,18 @@ from pathlib import Path
 
 import httpx
 
+from .exceptions import SandboxError
+
 CONTAINER_PORT = 8000
+APP_ALIAS = "app"
+RELAY_SOURCE = (Path(__file__).parent / "templates" / "relay" / "relay.py").read_text()
+RELAY_IMAGE = "python:3.11-slim"  # same base image as the app template, so no extra download
 
-
-class SandboxError(RuntimeError):
-    pass
+# OrbStack and Docker Desktop install the CLI here; a shell opened before the install
+# may not have these on PATH yet.
+for _extra in (Path.home() / ".orbstack" / "bin", Path("/usr/local/bin"), Path("/opt/homebrew/bin")):
+    if _extra.is_dir() and str(_extra) not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(_extra)
 
 
 def wait_until_healthy(base_url: str, timeout: float = 30.0, path: str = "/openapi.json") -> None:
@@ -40,13 +47,25 @@ def wait_until_healthy(base_url: str, timeout: float = 30.0, path: str = "/opena
 
 
 class DockerSandbox:
-    """Builds app_dir (which must contain a Dockerfile) and runs it locked down."""
+    """Builds app_dir (which must contain a Dockerfile) and runs it locked down.
+
+    Network layout, created fresh for every start and removed by stop():
+
+        host 127.0.0.1:<random>  ->  relay container  ->  private network  ->  app container
+
+    The private network is created with --internal, so it has no route out: the app cannot
+    reach the internet, this machine or the local network. The relay is our own fixed
+    script (templates/relay/relay.py) that forwards to the app's port and nothing else.
+    """
 
     def __init__(self, app_dir: Path, *, memory: str = "512m", cpus: str = "1", pids: int = 128):
         self.app_dir = Path(app_dir)
         self.memory, self.cpus, self.pids = memory, cpus, pids
-        self.tag = f"emberforge-app:{uuid.uuid4().hex[:10]}"
-        self.name = f"emberforge-{uuid.uuid4().hex[:10]}"
+        run = uuid.uuid4().hex[:10]
+        self.tag = f"emberforge-app:{run}"
+        self.name = f"emberforge-{run}"
+        self.relay_name = f"emberforge-relay-{run}"
+        self.network = f"emberforge-net-{run}"
         self.base_url = ""
 
     @staticmethod
@@ -55,35 +74,60 @@ class DockerSandbox:
             return False
         return subprocess.run(["docker", "info"], capture_output=True).returncode == 0
 
-    def run_args(self) -> list[str]:
+    def _lockdown(self, memory: str, cpus: str, pids: int) -> list[str]:
         return [
-            "docker", "run", "-d", "--rm", "--name", self.name,
-            # Reachable only from this machine, on a random port.
-            "-p", f"127.0.0.1::{CONTAINER_PORT}",
-            "--memory", self.memory, "--cpus", self.cpus, "--pids-limit", str(self.pids),
+            "--memory", memory, "--cpus", cpus, "--pids-limit", str(pids),
             "--read-only", "--tmpfs", "/tmp:rw,size=64m",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", "10001:10001",
+        ]
+
+    def run_args(self) -> list[str]:
+        """The app container: private network only, no published port."""
+        return [
+            "docker", "run", "-d", "--name", self.name,
+            "--network", self.network, "--network-alias", APP_ALIAS,
+            *self._lockdown(self.memory, self.cpus, self.pids),
             self.tag,
         ]
+
+    def relay_args(self) -> list[str]:
+        """The relay container: reachable only from this machine, on a random port."""
+        return [
+            "docker", "run", "-d", "--name", self.relay_name,
+            "-p", f"127.0.0.1::{CONTAINER_PORT}",
+            "-e", "PYTHONDONTWRITEBYTECODE=1",
+            *self._lockdown("64m", "0.5", 32),
+            RELAY_IMAGE,
+            # The script is passed inline rather than mounted: macOS privacy rules can stop
+            # Docker from reading files in folders such as Downloads or Documents.
+            "python", "-c", RELAY_SOURCE, "0.0.0.0", str(CONTAINER_PORT), APP_ALIAS, str(CONTAINER_PORT),
+        ]
+
+    def _docker(self, *args: str, what: str) -> str:
+        r = subprocess.run(["docker", *args], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise SandboxError(f"{what} failed:\n{r.stderr[-4000:]}")
+        return r.stdout.strip()
 
     def start(self, timeout: float = 60.0) -> str:
         if not (self.app_dir / "Dockerfile").exists():
             raise SandboxError(f"No Dockerfile in {self.app_dir}")
-        build = subprocess.run(["docker", "build", "-q", "-t", self.tag, str(self.app_dir)],
-                               capture_output=True, text=True)
-        if build.returncode != 0:
-            raise SandboxError("docker build failed:\n" + build.stderr[-4000:])
-        run = subprocess.run(self.run_args(), capture_output=True, text=True)
-        if run.returncode != 0:
-            raise SandboxError("docker run failed:\n" + run.stderr[-4000:])
-        port = subprocess.run(["docker", "port", self.name, str(CONTAINER_PORT)],
-                              capture_output=True, text=True).stdout.strip().splitlines()[0]
-        self.base_url = "http://" + port.replace("0.0.0.0", "127.0.0.1")
         try:
-            wait_until_healthy(self.base_url, timeout)
-        except SandboxError as exc:
-            raise SandboxError(f"{exc}\nContainer logs:\n{self.logs()}") from None
+            self._docker("build", "-q", "-t", self.tag, str(self.app_dir), what="docker build")
+            self._docker("network", "create", "--internal", self.network, what="creating the private network")
+            self._docker(*self.run_args()[1:], what="starting the app container")
+            self._docker(*self.relay_args()[1:], what="starting the relay")
+            self._docker("network", "connect", self.network, self.relay_name, what="connecting the relay")
+            port = self._docker("port", self.relay_name, str(CONTAINER_PORT), what="reading the relay port")
+            self.base_url = "http://" + port.splitlines()[0].replace("0.0.0.0", "127.0.0.1")
+            try:
+                wait_until_healthy(self.base_url, timeout)
+            except SandboxError as exc:
+                raise SandboxError(f"{exc}\nContainer logs:\n{self.logs()}") from None
+        except BaseException:
+            self.stop()  # never leave containers or networks behind
+            raise
         return self.base_url
 
     def logs(self) -> str:
@@ -91,8 +135,23 @@ class DockerSandbox:
         return (r.stdout + r.stderr)[-8000:]
 
     def stop(self) -> None:
-        subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        """Remove both containers, the private network and the image; retry until gone."""
+        for _ in range(5):
+            subprocess.run(["docker", "rm", "-f", self.relay_name, self.name], capture_output=True)
+            subprocess.run(["docker", "network", "rm", self.network], capture_output=True)
+            if not self._leftovers():
+                break
+            time.sleep(0.5)
         subprocess.run(["docker", "rmi", "-f", self.tag], capture_output=True)
+
+    def _leftovers(self) -> list[str]:
+        containers = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"name=^({self.name}|{self.relay_name})$"],
+            capture_output=True, text=True).stdout.split()
+        networks = subprocess.run(
+            ["docker", "network", "ls", "-q", "--filter", f"name=^{self.network}$"],
+            capture_output=True, text=True).stdout.split()
+        return containers + networks
 
 
 class LocalSandbox:

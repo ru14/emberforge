@@ -47,11 +47,14 @@ def test_repair_loop_reaches_verified(tmp_path, monkeypatch):
     report = orchestrator.run_project(SAMPLE, sandbox="local", max_rounds=2, max_examples=10,
                                       settings=s, log=lambda m: None)
 
-    assert report["initial_visible_pass_rate"] < 1
-    assert report["repair_rounds_used"] == 1
-    assert report["status"] == "verified", json.dumps(report["failing_tests"], indent=2)
+    assert report.initial_visible_pass_rate < 1
+    assert report.repair_rounds_used == 1
+    assert report.status == "verified", report.model_dump_json(include={"failing_tests"}, indent=2)
     # The repair prompt never contains hidden scenarios.
-    hidden = json.loads((tmp_path / "runs" / report["run_id"] / "split.json").read_text())["hidden"]
+    hidden = json.loads((tmp_path / "runs" / report.run_id / "split.json").read_text())["hidden"]
     assert hidden and not any(name in seen_prompts[0] for name in hidden)
     # The original sample is untouched; only the run's copy was repaired.
     assert "BUG 1" in (SAMPLE / "app" / "main.py").read_text()
+    # The saved report round-trips as JSON with the computed metrics included.
+    saved = json.loads((tmp_path / "runs" / report.run_id / "report.json").read_text())
+    assert saved["status"] == "verified" and saved["repair_rounds_used"] == 1

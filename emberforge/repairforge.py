@@ -1,24 +1,20 @@
 """RepairForge: ask the model to fix failing tests by changing app code, never the tests.
 
-Guardrails (enforced here, not trusted to the model):
-  * only existing-or-new `.py` files inside the app folder may be written;
-  * no test files, no Dockerfile, no requirements, no paths outside the app folder;
-  * every change is saved as a unified diff for the report.
+What the repair may touch is decided by validation/patch_validator.py, not by the model.
 """
 from __future__ import annotations
 
-import difflib
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
+from pydantic import ValidationError
+
+from .exceptions import PatchRejected
 from .gateway import Gateway
+from .schemas import Patch, RepairOutcome, SuiteResult
+from .validation.patch_validator import apply_patch
 
 MAX_FAILURES_IN_PROMPT = 6
 MAX_SOURCE_CHARS = 40_000
-
-
-class PatchRejected(ValueError):
-    pass
-
 
 SYSTEM = """You repair a Python FastAPI service so that its failing API tests pass.
 Rules:
@@ -26,37 +22,6 @@ Rules:
 - Keep the public API (paths, methods, field names) unless a test proves it is wrong.
 - Return JSON only: {"explanation": "<one paragraph>", "files": [{"path": "<relative .py path>", "content": "<full new file>"}]}
 - Include only files you changed, each with its complete new content."""
-
-
-def check_path(app_dir: Path, rel: str) -> Path:
-    p = PurePosixPath(rel)
-    if p.is_absolute() or ".." in p.parts or not rel:
-        raise PatchRejected(f"{rel!r}: path must be relative and inside the app")
-    if p.suffix != ".py":
-        raise PatchRejected(f"{rel!r}: only .py files may be changed")
-    if any(part in ("tests", "test") for part in p.parts) or p.name.startswith("test_") \
-            or p.name == "conftest.py":
-        raise PatchRejected(f"{rel!r}: test files may not be changed")
-    target = (app_dir / rel).resolve()
-    if app_dir.resolve() not in target.parents:
-        raise PatchRejected(f"{rel!r}: resolves outside the app folder")
-    return target
-
-
-def apply_patch(app_dir: Path, files: list[dict]) -> str:
-    """Validate every file first, then write them all. Returns a unified diff."""
-    if not files:
-        raise PatchRejected("patch changes no files")
-    targets = [(check_path(app_dir, f["path"]), f["path"], f["content"]) for f in files]
-    diff = []
-    for target, rel, content in targets:
-        old = target.read_text() if target.exists() else ""
-        diff += difflib.unified_diff(old.splitlines(True), content.splitlines(True),
-                                     f"a/{rel}", f"b/{rel}")
-    for target, _, content in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-    return "".join(diff)
 
 
 def _sources(app_dir: Path) -> str:
@@ -70,18 +35,24 @@ def _sources(app_dir: Path) -> str:
     return "\n\n".join(parts)
 
 
-def _failures(results: dict) -> str:
-    failed = [t for t in results["tests"] if t["outcome"] in ("failed", "error")]
-    return "\n\n".join(f"- [{t['kind']}] {t['id']}\n{t['message'][:1500]}"
-                       for t in failed[:MAX_FAILURES_IN_PROMPT])
+def _failures(results: SuiteResult) -> str:
+    return "\n\n".join(f"- [{t.kind}] {t.id}\n{t.message[:1500]}"
+                       for t in results.failures()[:MAX_FAILURES_IN_PROMPT])
 
 
 def repair(gateway: Gateway, *, run_id: str, app_dir: Path, requirements: str,
-           results: dict, round_no: int) -> dict:
+           results: SuiteResult, round_no: int) -> RepairOutcome:
     user = (f"Requirements:\n{requirements or '(none given)'}\n\n"
-            f"Failing tests ({results['failed']} of {results['total']}):\n{_failures(results)}\n\n"
+            f"Failing tests ({results.failed} of {results.total}):\n{_failures(results)}\n\n"
             f"Application source:\n{_sources(app_dir)}")
-    answer = gateway.chat_json(run_id=run_id, stage=f"repair-{round_no}", system=SYSTEM,
-                               user=user, max_tokens=4096)
-    diff = apply_patch(app_dir, answer.get("files", []))
-    return {"round": round_no, "explanation": answer.get("explanation", ""), "diff": diff}
+    try:
+        answer = gateway.chat_json(run_id=run_id, stage=f"repair-{round_no}", system=SYSTEM,
+                                   user=user, max_tokens=4096)
+    except ValueError as exc:  # includes json.JSONDecodeError
+        raise PatchRejected(f"model did not return valid JSON: {exc}") from exc
+    try:
+        patch = Patch.model_validate(answer)
+    except ValidationError as exc:
+        raise PatchRejected(f"model returned a malformed patch: {exc.error_count()} problem(s)") from exc
+    diff = apply_patch(app_dir, patch.files)
+    return RepairOutcome(round=round_no, explanation=patch.explanation, diff=diff)

@@ -9,6 +9,7 @@ dependencies = [
   "httpx>=0.27",
   "pytest>=8",
   "schemathesis>=4,<5",
+  "openapi-spec-validator>=0.7",
   "pyyaml>=6",
   "pydantic>=2",
 ]
@@ -22,6 +23,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["emberforge*"]
+
+[tool.setuptools.package-data]
+emberforge = ["prompts/*.md", "templates/*/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

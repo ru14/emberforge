@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT NOT NULL,
     summary TEXT
 );
+CREATE TABLE IF NOT EXISTS locks (
+    run_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (run_id, name)
+);
 CREATE TABLE IF NOT EXISTS model_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT,
@@ -53,6 +60,20 @@ class Store:
             (status, json.dumps(summary), run_id),
         )
         self.db.commit()
+
+    # file locks (fingerprints kept outside the run folder) ------------------
+    def save_lock(self, run_id: str, name: str, sha256: str) -> None:
+        """Record a fingerprint once; a second lock of the same file is refused."""
+        try:
+            self.db.execute("INSERT INTO locks (run_id, name, sha256, created_at) VALUES (?, ?, ?, ?)",
+                            (run_id, name, sha256, time.time()))
+        except sqlite3.IntegrityError:
+            raise ValueError(f"{name} is already locked for run {run_id}") from None
+        self.db.commit()
+
+    def get_locks(self, run_id: str) -> dict[str, str]:
+        rows = self.db.execute("SELECT name, sha256 FROM locks WHERE run_id = ?", (run_id,)).fetchall()
+        return dict(rows)
 
     # model-call ledger ----------------------------------------------------
     def record_call(self, run_id: str | None, stage: str, input_tokens: int,
