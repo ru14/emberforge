@@ -6,11 +6,29 @@ from emberforge.exceptions import SandboxError
 from emberforge.sandbox import DockerSandbox, LocalSandbox
 
 
-def test_docker_run_is_locked_down():
-    joined = " ".join(DockerSandbox(Path(".")).run_args())
-    for flag in ["--read-only", "--cap-drop ALL", "no-new-privileges", "--pids-limit",
-                 "--memory", "127.0.0.1::8000", "--user 10001:10001"]:
+LOCKDOWN = ["--read-only", "--cap-drop ALL", "no-new-privileges", "--pids-limit", "--memory",
+            "--user 10001:10001"]
+
+
+def test_app_container_is_locked_down_and_private():
+    box = DockerSandbox(Path("."))
+    args = box.run_args()
+    joined = " ".join(args)
+    for flag in LOCKDOWN:
         assert flag in joined
+    assert f"--network {box.network}" in joined
+    assert "-p" not in args and "--publish" not in args  # only the relay publishes a port
+
+
+def test_relay_is_locked_down_and_local_only():
+    box = DockerSandbox(Path("."))
+    joined = " ".join(box.relay_args())
+    for flag in LOCKDOWN:
+        assert flag in joined
+    assert "-p 127.0.0.1::8000" in joined
+    args = box.relay_args()
+    assert args[args.index("-c") + 1].startswith('"""TCP relay')  # our fixed script, passed inline
+    assert args[-4:] == ["0.0.0.0", "8000", "app", "8000"]
 
 
 def test_docker_needs_a_dockerfile(tmp_path):

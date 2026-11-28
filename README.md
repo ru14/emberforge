@@ -62,7 +62,19 @@ Check spending at any time:
 
 ## Sandbox
 
-Generated code runs in Docker by default (Docker Desktop or OrbStack; EmberForge also looks in `~/.orbstack/bin`), with no extra privileges, a read-only file system, memory, CPU and process limits, a non-root user, and a port bound to 127.0.0.1 only. The container can still reach the internet; blocking that needs the test runner inside the same isolated Docker network, which is not built yet.
+Generated code runs in Docker by default (Docker Desktop or OrbStack; EmberForge also looks in `~/.orbstack/bin`). Every test round gets a fresh setup:
+
+```
+your Mac 127.0.0.1:<random port>  ->  relay container  ->  private network  ->  app container
+```
+
+- **App container:** attached only to a private Docker network created with `--internal`, so it cannot reach the internet, this Mac or your local network. It also runs with a read-only file system, no Linux privileges, a non-root user, and memory, CPU and process limits.
+- **Relay container:** a fixed 40-line forwarder (`emberforge/templates/relay/relay.py`) that passes traffic from 127.0.0.1 to the app's port and nothing else. It is our code, never the model's, and is locked down the same way.
+- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start.
+
+`docker build` still downloads packages while building the image. At that point only the fixed Dockerfile and package list are used; model-written code is copied in but not run.
+
+`tests/test_sandbox_network.py` checks all of this against real containers (it is skipped without Docker): the app cannot resolve or connect to internet addresses, this Mac or a local router, and a control check confirms the same probe does connect from the normal network.
 
 Without Docker you can run code you trust (such as the sample) as a local process:
 
