@@ -42,7 +42,7 @@ A run is `verified` only when both visible and hidden tests pass.
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv -e .
-cp .env.example .env   # then fill in the Muse Ember settings
+cp .env.example .env   # then add your Meta Model API key
 .venv/bin/python -m emberforge test examples/todo_api
 ```
 
@@ -96,7 +96,11 @@ Do not use local mode for model-generated code.
 
 Every model call goes through `Gateway`, which refuses a call if its worst case (prompt plus maximum output) could take total spending past `EMBERFORGE_BUDGET_USD`, and logs actual token use to SQLite. If prices are not set in `.env`, it assumes high prices so the cap is never overrun.
 
-The Muse Ember endpoint is assumed to be OpenAI-compatible (`POST {EMBER_API_BASE}/chat/completions`). If the hackathon API differs, change `Gateway._post`.
+EmberForge calls Muse Ember (`muse-ember-1.0`) through the Meta Model API's OpenAI-compatible Chat Completions endpoint, `https://api.meta.ai/v1/chat/completions`. The guard prices cached input tokens at the cached rate, and bills a request over 200K input tokens at the long-context rate for all its tokens, as Meta does. Rate limits and server errors are retried with backoff, and failed calls are not counted as spending. Reasoning effort defaults to `low` (the API's own default is `max`, and reasoning tokens are billed as output). Check the key and settings with one tiny call:
+
+```bash
+.venv/bin/python -m emberforge ping
+```
 
 ## Tests
 

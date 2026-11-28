@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("budget", help="show spending against the budget")
 
+    sub.add_parser("ping", help="make one tiny model call to check the key and settings (costs ~$0.0001)")
+
     cl = sub.add_parser("cleanup", help="remove Docker containers, networks and images left by crashed runs")
     cl.add_argument("--dry-run", action="store_true", help="list what would be removed, remove nothing")
     args = p.parse_args(argv)
@@ -40,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Spent ${spent:.4f} of ${settings.budget_usd:.2f}; ${settings.budget_usd - spent:.4f} left.")
         return 0
 
+    if args.cmd == "ping":
+        return _ping(settings)
     if args.cmd == "cleanup":
         return _cleanup(args.dry_run)
     if args.cmd == "spec":
@@ -57,6 +61,57 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Sandbox error: {exc}", file=sys.stderr)
         return 2
     return 0 if report.status == "verified" else 1
+
+
+def _ping(settings: Settings) -> int:
+    """One tiny call. If the API rejects an optional parameter, retry without it and say so."""
+    import dataclasses
+
+    import httpx
+
+    from .gateway import Gateway
+
+    if not settings.model_configured:
+        print("No API key: add EMBER_API_KEY=... to .env (see .env.example).", file=sys.stderr)
+        return 2
+    store = Store(settings.home)
+    attempts = [settings]
+    if settings.json_mode != "none":
+        attempts.append(dataclasses.replace(settings, json_mode="none"))
+    if settings.reasoning_effort:
+        attempts.append(dataclasses.replace(attempts[-1], reasoning_effort=""))
+    for s in attempts:
+        try:
+            answer = Gateway(s, store).chat_json(
+                run_id=None, stage="ping", system="Reply with JSON only.",
+                user='Return exactly {"ok": true}', max_tokens=400)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                print(f"The API rejected the key ({exc.response.status_code}). Check EMBER_API_KEY in .env.",
+                      file=sys.stderr)
+                return 1
+            if exc.response.status_code != 400:
+                print(f"Model API error: {exc}", file=sys.stderr)
+                return 1
+            print(f"Rejected with json_mode={s.json_mode!r}, reasoning_effort={s.reasoning_effort!r}: "
+                  f"{exc.response.text[:300]}")
+            continue
+        except ValueError as exc:
+            print(f"Reply was not JSON ({exc}); trying without optional parameters.")
+            continue
+        row = store.db.execute("SELECT input_tokens, output_tokens, cached_tokens, reasoning_tokens, cost_usd "
+                               "FROM model_calls ORDER BY id DESC LIMIT 1").fetchone()
+        print(f"OK: {s.model} replied {answer}")
+        print(f"Tokens: {row[0]} in ({row[2]} cached), {row[1]} out ({row[3]} reasoning). Cost ${row[4]:.6f}")
+        if s is not settings:
+            print("Put these in .env so every call uses them:")
+            if s.json_mode != settings.json_mode:
+                print(f"  EMBER_JSON_MODE={s.json_mode}")
+            if s.reasoning_effort != settings.reasoning_effort:
+                print("  EMBER_REASONING_EFFORT=   (leave empty)")
+        return 0
+    print("Every attempt was rejected; see the messages above.", file=sys.stderr)
+    return 1
 
 
 def _cleanup(dry_run: bool) -> int:
