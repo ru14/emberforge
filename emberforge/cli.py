@@ -1,4 +1,4 @@
-"""Command line: `emberforge spec`, `scenarios`, `test` and `budget`."""
+"""Command line: `emberforge spec`, `scenarios`, `test`, `budget` and `cleanup`."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("run_id", help="a run made by `emberforge spec` (its folder holds spec.yaml)")
 
     sub.add_parser("budget", help="show spending against the budget")
+
+    cl = sub.add_parser("cleanup", help="remove Docker containers, networks and images left by crashed runs")
+    cl.add_argument("--dry-run", action="store_true", help="list what would be removed, remove nothing")
     args = p.parse_args(argv)
 
     settings = Settings.from_env()
@@ -37,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Spent ${spent:.4f} of ${settings.budget_usd:.2f}; ${settings.budget_usd - spent:.4f} left.")
         return 0
 
+    if args.cmd == "cleanup":
+        return _cleanup(args.dry_run)
     if args.cmd == "spec":
         return _spec(args.requirements, settings)
     if args.cmd == "scenarios":
@@ -52,6 +57,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Sandbox error: {exc}", file=sys.stderr)
         return 2
     return 0 if report.status == "verified" else 1
+
+
+def _cleanup(dry_run: bool) -> int:
+    from . import cleanup
+    from .sandbox import DockerSandbox
+
+    if not DockerSandbox.available():
+        print("Docker is not installed or not running; nothing to clean up.", file=sys.stderr)
+        return 2
+    found = cleanup.leftovers()
+    if not found:
+        print("No leftovers: nothing to remove.")
+        return 0
+    for r in found:
+        print(("Would remove " if dry_run else "Removing ") + r.describe)
+    if dry_run:
+        return 0
+    errors = cleanup.remove(found)
+    for e in errors:
+        print(e, file=sys.stderr)
+    print(f"Removed {len(found) - len(errors)} of {len(found)}.")
+    return 1 if errors else 0
 
 
 def _spec(requirements: Path, settings: Settings) -> int:

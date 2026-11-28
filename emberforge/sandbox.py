@@ -23,6 +23,9 @@ CONTAINER_PORT = 8000
 APP_ALIAS = "app"
 RELAY_SOURCE = (Path(__file__).parent / "templates" / "relay" / "relay.py").read_text()
 RELAY_IMAGE = "python:3.11-slim"  # same base image as the app template, so no extra download
+# Every container, network and image EmberForge creates carries the ID of the process that
+# created it, so `emberforge cleanup` can tell leftovers of a crashed run from a live run.
+OWNER_LABEL = "emberforge.pid"
 
 # OrbStack and Docker Desktop install the CLI here; a shell opened before the install
 # may not have these on PATH yet.
@@ -67,6 +70,7 @@ class DockerSandbox:
         self.relay_name = f"emberforge-relay-{run}"
         self.network = f"emberforge-net-{run}"
         self.base_url = ""
+        self._owner = f"{OWNER_LABEL}={os.getpid()}"
 
     @staticmethod
     def available() -> bool:
@@ -85,7 +89,7 @@ class DockerSandbox:
     def run_args(self) -> list[str]:
         """The app container: private network only, no published port."""
         return [
-            "docker", "run", "-d", "--name", self.name,
+            "docker", "run", "-d", "--name", self.name, "--label", self._owner,
             "--network", self.network, "--network-alias", APP_ALIAS,
             *self._lockdown(self.memory, self.cpus, self.pids),
             self.tag,
@@ -94,7 +98,7 @@ class DockerSandbox:
     def relay_args(self) -> list[str]:
         """The relay container: reachable only from this machine, on a random port."""
         return [
-            "docker", "run", "-d", "--name", self.relay_name,
+            "docker", "run", "-d", "--name", self.relay_name, "--label", self._owner,
             "-p", f"127.0.0.1::{CONTAINER_PORT}",
             "-e", "PYTHONDONTWRITEBYTECODE=1",
             *self._lockdown("64m", "0.5", 32),
@@ -114,8 +118,10 @@ class DockerSandbox:
         if not (self.app_dir / "Dockerfile").exists():
             raise SandboxError(f"No Dockerfile in {self.app_dir}")
         try:
-            self._docker("build", "-q", "-t", self.tag, str(self.app_dir), what="docker build")
-            self._docker("network", "create", "--internal", self.network, what="creating the private network")
+            self._docker("build", "-q", "--label", self._owner, "-t", self.tag, str(self.app_dir),
+                         what="docker build")
+            self._docker("network", "create", "--internal", "--label", self._owner, self.network,
+                         what="creating the private network")
             self._docker(*self.run_args()[1:], what="starting the app container")
             self._docker(*self.relay_args()[1:], what="starting the relay")
             self._docker("network", "connect", self.network, self.relay_name, what="connecting the relay")

@@ -25,6 +25,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/exceptions.py` | Every error the pipeline raises on purpose |
 | `emberforge/gateway.py` | The only path to the model; budget guard and cost ledger |
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
+| `emberforge/cleanup.py` | Finds and removes Docker resources left by runs that died mid-way |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
 CodeForge (spec to code) is not built yet, and SpecForge and the scenario generator are not yet wired into a full run.
@@ -77,7 +78,7 @@ your Mac 127.0.0.1:<random port>  ->  relay container  ->  private network  ->  
 
 - **App container:** attached only to a private Docker network created with `--internal`, so it cannot reach the internet, this Mac or your local network. It also runs with a read-only file system, no Linux privileges, a non-root user, and memory, CPU and process limits.
 - **Relay container:** a fixed 40-line forwarder (`emberforge/templates/relay/relay.py`) that passes traffic from 127.0.0.1 to the app's port and nothing else. It is our code, never the model's, and is locked down the same way.
-- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start.
+- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start. If EmberForge itself is killed mid-run (Ctrl-C, a crash, a reboot), run `emberforge cleanup` (add `--dry-run` to only list): every resource is labelled with the process that created it, and only those whose process has died are removed.
 
 `docker build` still downloads packages while building the image. At that point only the fixed Dockerfile and package list are used; model-written code is copied in but not run.
 
