@@ -29,29 +29,33 @@ from typing import Any
 
 import httpx
 
+from ..schemas import Scenario, ScenarioFile
+
 HIDDEN_PERCENT = 30
 
 
-def load(path: Path) -> dict:
-    data = json.loads(Path(path).read_text())
-    for sc in data.get("scenarios", []):
-        if not sc.get("name") or not sc.get("steps"):
-            raise ValueError(f"Scenario needs a name and steps: {sc!r}")
-    return data
+def load(path: Path) -> ScenarioFile:
+    return ScenarioFile.model_validate_json(Path(path).read_text())
 
 
-def is_hidden(scenario: dict) -> bool:
+def dump(scenarios: list[Scenario]) -> str:
+    """Serialise for the pytest worker; unset fields stay unset (a step without "json" sends no body)."""
+    return json.dumps([s.model_dump(mode="json", by_alias=True, exclude_unset=True) for s in scenarios],
+                      indent=2)
+
+
+def is_hidden(scenario: Scenario) -> bool:
     """Stable split: the same scenario always lands in the same set.
 
     An explicit "hidden": true/false in the scenario overrides the hash.
     """
-    if "hidden" in scenario:
-        return bool(scenario["hidden"])
-    digest = hashlib.sha256(scenario["name"].encode()).digest()
+    if scenario.hidden is not None:
+        return scenario.hidden
+    digest = hashlib.sha256(scenario.name.encode()).digest()
     return digest[0] % 100 < HIDDEN_PERCENT
 
 
-def split(scenarios: list[dict]) -> tuple[list[dict], list[dict]]:
+def split(scenarios: list[Scenario]) -> tuple[list[Scenario], list[Scenario]]:
     visible = [s for s in scenarios if not is_hidden(s)]
     hidden = [s for s in scenarios if is_hidden(s)]
     return visible, hidden
@@ -85,36 +89,36 @@ def _subset_mismatch(expected: Any, actual: Any, where: str = "$") -> str | None
     return None
 
 
-def run_scenario(client: httpx.Client, scenario: dict) -> None:
+def run_scenario(client: httpx.Client, scenario: Scenario) -> None:
     """Run every step; raise AssertionError with a readable message on the first failure."""
     saved: dict = {}
-    for i, step in enumerate(scenario["steps"], 1):
-        method = step["method"].upper()
-        path = _fill(step["path"], saved)
-        resp = client.request(
-            method, path,
-            headers=_fill(step.get("headers", {}), saved),
-            json=_fill(step["json"], saved) if "json" in step else None,
-        )
-        expect = step.get("expect", {})
-        label = f"step {i} ({method} {path})"
+    for i, step in enumerate(scenario.steps, 1):
+        path = _fill(step.path, saved)
+        kwargs: dict = {"headers": _fill(step.headers, saved)}
+        if step.sends_body:
+            kwargs["json"] = _fill(step.body, saved)
+        resp = client.request(step.method, path, **kwargs)
+        expect = step.expect
+        label = f"step {i} ({step.method} {path})"
         body_text = resp.text[:500]
-        if "status" in expect:
-            allowed = expect["status"] if isinstance(expect["status"], list) else [expect["status"]]
+        if expect.status is not None:
+            allowed = expect.status if isinstance(expect.status, list) else [expect.status]
             assert resp.status_code in allowed, (
-                f"{label}: expected status {expect['status']}, got {resp.status_code}. Body: {body_text}"
+                f"{label}: expected status {expect.status}, got {resp.status_code}. Body: {body_text}"
             )
-        if "json_subset" in expect:
-            problem = _subset_mismatch(_fill(expect["json_subset"], saved), resp.json())
+        if expect.json_subset is not None:
+            problem = _subset_mismatch(_fill(expect.json_subset, saved), resp.json())
             assert problem is None, f"{label}: {problem}. Body: {body_text}"
-        if "json_each_subset" in expect:
+        if expect.json_each_subset is not None:
             items = resp.json()
             assert isinstance(items, list), f"{label}: expected a list. Body: {body_text}"
             for n, item in enumerate(items):
-                problem = _subset_mismatch(_fill(expect["json_each_subset"], saved), item, f"$[{n}]")
+                problem = _subset_mismatch(_fill(expect.json_each_subset, saved), item, f"$[{n}]")
                 assert problem is None, f"{label}: {problem}. Body: {body_text}"
-        if "json_length" in expect:
+        if expect.json_length is not None:
             n = len(resp.json())
-            assert n == expect["json_length"], f"{label}: expected {expect['json_length']} items, got {n}"
-        for name, field in step.get("save", {}).items():
-            saved[name] = resp.json()[field]
+            assert n == expect.json_length, f"{label}: expected {expect.json_length} items, got {n}"
+        for name, field in step.save.items():
+            data = resp.json()
+            assert isinstance(data, dict) and field in data, f"{label}: cannot save {field!r} from response"
+            saved[name] = data[field]

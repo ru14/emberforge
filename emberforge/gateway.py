@@ -10,15 +10,8 @@ import json
 import httpx
 
 from .config import Settings
+from .exceptions import BudgetExceeded, ModelNotConfigured
 from .store import Store
-
-
-class BudgetExceeded(RuntimeError):
-    pass
-
-
-class ModelNotConfigured(RuntimeError):
-    pass
 
 
 def estimate_tokens(text: str) -> int:

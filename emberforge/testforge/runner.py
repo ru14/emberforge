@@ -1,12 +1,14 @@
 """Run a test suite against a live API and write a machine-readable results file."""
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from ..schemas import AuthHeader, Scenario, SuiteResult, TestKind, TestResult
+from .scenarios import dump
 
 HERE = Path(__file__).parent
 
@@ -37,7 +39,7 @@ def clean_message(raw: str) -> str:
     return text[:3000]
 
 
-def _parse_junit(path: Path, kind: str) -> list[dict]:
+def _parse_junit(path: Path, kind: TestKind) -> list[TestResult]:
     if not path.exists():
         return []
     tests = []
@@ -52,46 +54,35 @@ def _parse_junit(path: Path, kind: str) -> list[dict]:
                 message = clean_message((node.get("message") or "") + "\n" + (node.text or ""))
         if case.find("skipped") is not None:
             outcome = "skipped"
-        tests.append({"id": test_id, "kind": kind, "outcome": outcome, "message": message})
+        tests.append(TestResult(id=test_id, kind=kind, outcome=outcome, message=message))
     return tests
 
 
-def run_suite(*, name: str, base_url: str, scenarios: list[dict], out_dir: Path,
-              include_schema: bool, auth: dict | None = None, max_examples: int = 25,
-              timeout: int = 600) -> dict:
+def run_suite(*, name: str, base_url: str, scenarios: list[Scenario], out_dir: Path,
+              include_schema: bool, auth: AuthHeader | None = None, max_examples: int = 25,
+              timeout: int = 600) -> SuiteResult:
     """Run spec tests (optional) and the given scenarios; write {out_dir}/{name}.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    tests: list[dict] = []
+    tests: list[TestResult] = []
     logs: dict[str, str] = {}
 
     if include_schema:
         env = {"EF_BASE_URL": base_url, "EF_MAX_EXAMPLES": str(max_examples)}
         if auth:
-            env |= {"EF_AUTH_HEADER": auth["header"], "EF_AUTH_VALUE": auth["value"]}
+            env |= {"EF_AUTH_HEADER": auth.header, "EF_AUTH_VALUE": auth.value}
         junit = out_dir / f"{name}-schema.xml"
         logs["schema"] = _pytest(HERE / "_pytest_schema.py", env, junit, out_dir, timeout)
         tests += _parse_junit(junit, "schema")
 
     if scenarios:
         sc_file = out_dir / f"{name}-scenarios.json"
-        sc_file.write_text(json.dumps(scenarios, indent=2))
+        sc_file.write_text(dump(scenarios))
         junit = out_dir / f"{name}-scenarios.xml"
         env = {"EF_BASE_URL": base_url, "EF_SCENARIOS": str(sc_file)}
         logs["scenarios"] = _pytest(HERE / "_pytest_scenarios.py", env, junit, out_dir, timeout)
         tests += _parse_junit(junit, "scenario")
 
-    passed = sum(t["outcome"] == "passed" for t in tests)
-    failed = sum(t["outcome"] in ("failed", "error") for t in tests)
-    result = {
-        "suite": name,
-        "base_url": base_url,
-        "total": len(tests),
-        "passed": passed,
-        "failed": failed,
-        "pass_rate": round(passed / len(tests), 4) if tests else 0.0,
-        "tests": tests,
-    }
-    if not tests:
-        result["runner_output"] = logs  # nothing parsed: keep the raw output to debug
-    (out_dir / f"{name}.json").write_text(json.dumps(result, indent=2))
+    result = SuiteResult(suite=name, base_url=base_url, tests=tests,
+                         runner_output={} if tests else logs)  # raw output only if nothing parsed
+    (out_dir / f"{name}.json").write_text(result.model_dump_json(indent=2))
     return result

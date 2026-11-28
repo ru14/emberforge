@@ -14,7 +14,11 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 |---|---|
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
-| `emberforge/repairforge.py` | Asks the model for a fix; only `.py` app files may change, never tests |
+| `emberforge/repairforge.py` | Asks the model for a fix and applies it |
+| `emberforge/validation/patch_validator.py` | Decides what a fix may touch: `.py` app files only, never tests or infrastructure |
+| `emberforge/reporting/report_generator.py` | Writes `report.json` and `report.md` for each run |
+| `emberforge/schemas.py` | Typed data passed between stages (scenarios, results, patches, reports) |
+| `emberforge/exceptions.py` | Every error the pipeline raises on purpose |
 | `emberforge/gateway.py` | The only path to the model; budget guard and cost ledger |
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
@@ -69,4 +73,4 @@ The Muse Ember endpoint is assumed to be OpenAI-compatible (`POST {EMBER_API_BAS
 .venv/bin/python -m pytest -q
 ```
 
-`tests/test_loop.py` runs the whole loop on the sample with a stand-in model that returns a fix, and checks the run ends `verified`, the repair prompt never contained hidden tests, and the original sample was not modified.
+Unit tests are split by area: `test_budget.py`, `test_sandbox.py`, `test_repairforge.py` and `test_runner.py`. `tests/test_loop.py` runs the whole loop on the sample with a stand-in model that returns a fix, and checks the run ends `verified`, the repair prompt never contained hidden tests, and the original sample was not modified.

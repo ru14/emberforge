@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .config import Settings
-from .sandbox import SandboxError
+from .exceptions import SandboxError
 from .store import Store
 
 
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     except SandboxError as exc:
         print(f"Sandbox error: {exc}", file=sys.stderr)
         return 2
-    return 0 if report["status"] == "verified" else 1
+    return 0 if report.status == "verified" else 1
 
 
 if __name__ == "__main__":

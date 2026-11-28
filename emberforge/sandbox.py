@@ -17,11 +17,9 @@ from pathlib import Path
 
 import httpx
 
+from .exceptions import SandboxError
+
 CONTAINER_PORT = 8000
-
-
-class SandboxError(RuntimeError):
-    pass
 
 
 def wait_until_healthy(base_url: str, timeout: float = 30.0, path: str = "/openapi.json") -> None:

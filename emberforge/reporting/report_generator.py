@@ -1,0 +1,39 @@
+"""Turns a run's Report into report.json and report.md."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..schemas import Report
+
+
+def render_markdown(r: Report) -> str:
+    lines = [
+        f"# EmberForge run {r.run_id}", "",
+        f"**Status:** {r.status}  ",
+        f"**Sandbox:** {r.sandbox}  ",
+        f"**Time:** {r.seconds} s", "",
+        "| Metric | Value |", "|---|---|",
+        f"| Visible pass rate before repair | {r.initial_visible_pass_rate:.0%} |",
+        f"| Visible pass rate after repair | {r.visible.pass_rate:.0%} ({r.visible.passed}/{r.visible.total}) |",
+        f"| Hidden pass rate | {r.hidden.pass_rate:.0%} ({r.hidden.passed}/{r.hidden.total}) |",
+        f"| Repair rounds | {r.repair_rounds_used} |",
+        f"| Model calls | {r.cost.calls} |",
+        f"| Cost | ${r.cost.cost_usd:.4f} |",
+        f"| Budget left | ${r.budget_remaining_usd:.2f} |", "",
+    ]
+    if r.notes:
+        lines += ["## Notes", *[f"- {n}" for n in r.notes], ""]
+    if r.failing_tests:
+        lines += ["## Failing tests", ""]
+        for t in r.failing_tests:
+            first = t.message.strip().splitlines()[0] if t.message.strip() else ""
+            lines.append(f"- `{t.kind}` {t.id}: {first[:200]}")
+    return "\n".join(lines) + "\n"
+
+
+def write_report(report: Report, run_dir: Path) -> Path:
+    """Write report.json and report.md into run_dir; return the Markdown path."""
+    (run_dir / "report.json").write_text(report.model_dump_json(indent=2))
+    md = run_dir / "report.md"
+    md.write_text(render_markdown(report))
+    return md

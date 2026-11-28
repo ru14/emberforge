@@ -1,0 +1,194 @@
+"""Typed data passed between pipeline stages.
+
+Every stage reads and writes these models, and they are what gets saved to a run folder,
+so a malformed value fails loudly at the boundary instead of deep inside another stage.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+# Requirements and spec (used from step 2 on) ---------------------------------------
+
+class Requirements(_Model):
+    text: str
+    source: str = ""  # file it was read from, if any
+
+
+class AcceptanceCriterion(_Model):
+    id: str = Field(pattern=r"^AC-\d+$")
+    text: str
+    endpoints: list[str] = []  # e.g. "POST /todos"
+
+
+class SpecBundle(_Model):
+    openapi: dict[str, Any]
+    criteria: list[AcceptanceCriterion]
+
+
+# Scenarios -------------------------------------------------------------------------
+
+class AuthHeader(_Model):
+    header: str
+    value: str
+
+
+class Expect(_Model):
+    status: int | list[int] | None = None
+    json_subset: Any = None
+    json_each_subset: Any = None
+    json_length: int | None = None
+
+
+class Step(_Model):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+    path: str
+    headers: dict[str, str] = {}
+    body: Any = Field(default=None, alias="json")
+    expect: Expect = Expect()
+    save: dict[str, str] = {}  # variable name -> field of the JSON response
+
+    @property
+    def sends_body(self) -> bool:
+        return "body" in self.model_fields_set
+
+
+class Scenario(_Model):
+    name: str = Field(min_length=1)
+    tags: list[str] = []
+    criteria: list[str] = []  # acceptance criteria this scenario checks
+    hidden: bool | None = None  # None: decided by the stable hash split
+    steps: list[Step] = Field(min_length=1)
+
+
+class ScenarioFile(_Model):
+    auth: AuthHeader | None = None  # used by spec tests on protected endpoints
+    scenarios: list[Scenario]
+
+
+# Test results ----------------------------------------------------------------------
+
+TestKind = Literal["schema", "scenario", "contract"]
+TestOutcome = Literal["passed", "failed", "error", "skipped"]
+
+
+class TestResult(_Model):
+    __test__ = False  # not a pytest test class
+    id: str
+    kind: TestKind
+    outcome: TestOutcome
+    message: str = ""
+
+    @property
+    def failed(self) -> bool:
+        return self.outcome in ("failed", "error")
+
+
+class Tally(_Model):
+    total: int = 0
+    passed: int = 0
+    failed: int = 0
+    pass_rate: float = 0.0
+
+
+class SuiteResult(_Model):
+    suite: str
+    base_url: str = ""
+    tests: list[TestResult] = []
+    runner_output: dict[str, str] = {}  # raw pytest output, kept only if nothing was parsed
+
+    @computed_field
+    @property
+    def total(self) -> int:
+        return len(self.tests)
+
+    @computed_field
+    @property
+    def passed(self) -> int:
+        return sum(t.outcome == "passed" for t in self.tests)
+
+    @computed_field
+    @property
+    def failed(self) -> int:
+        return sum(t.failed for t in self.tests)
+
+    @computed_field
+    @property
+    def pass_rate(self) -> float:
+        return round(self.passed / self.total, 4) if self.total else 0.0
+
+    def tally(self) -> Tally:
+        return Tally(total=self.total, passed=self.passed, failed=self.failed, pass_rate=self.pass_rate)
+
+    def failures(self) -> list[TestResult]:
+        return [t for t in self.tests if t.failed]
+
+
+# Repairs ---------------------------------------------------------------------------
+
+class PatchFile(_Model):
+    path: str
+    content: str
+
+
+class Patch(_Model):
+    """What RepairForge asks the model to return."""
+    model_config = ConfigDict(extra="ignore")  # tolerate extra keys from the model
+    explanation: str = ""
+    files: list[PatchFile]
+
+
+class RepairOutcome(_Model):
+    round: int
+    explanation: str
+    diff: str
+
+
+# Runs and reports ------------------------------------------------------------------
+
+RunStatus = Literal["verified", "visible-only", "failing"]
+
+
+class RoundRecord(_Model):
+    round: int
+    passed: int
+    total: int
+    repair: str | None = None  # explanation of the repair made after this round
+
+
+class CallCost(_Model):
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+
+
+class Report(_Model):
+    run_id: str
+    status: RunStatus
+    sandbox: str
+    seconds: float
+    rounds: list[RoundRecord]
+    visible: Tally
+    hidden: Tally
+    cost: CallCost
+    budget_remaining_usd: float
+    notes: list[str] = []
+    failing_tests: list[TestResult] = []
+
+    @computed_field
+    @property
+    def repair_rounds_used(self) -> int:
+        return sum(r.repair is not None for r in self.rounds)
+
+    @computed_field
+    @property
+    def initial_visible_pass_rate(self) -> float:
+        first = self.rounds[0] if self.rounds else None
+        return round(first.passed / first.total, 4) if first and first.total else 0.0
