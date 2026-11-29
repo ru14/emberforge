@@ -28,7 +28,8 @@ from .fixtures import bearer
 from .scenarios import BALANCED_TAGS, assign_hidden  # noqa: F401 (BALANCED_TAGS re-exported)
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
-MAX_OUTPUT_TOKENS = 12000
+MAX_OUTPUT_TOKENS = 16000
+BATCH_SIZE = 12  # criteria per call
 
 TAGS = {"functional", "positive", "negative", "authentication", "authorization",
         "boundary", "validation", "error-handling", "business-logic"}
@@ -40,12 +41,51 @@ VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # checks ------------------------------------------------------------------------------
 
+def _is_date(v: str) -> bool:
+    from datetime import date
+    try:
+        date.fromisoformat(v)
+        return len(v) == 10
+    except ValueError:
+        return False
+
+
+def _is_datetime(v: str) -> bool:
+    from datetime import datetime
+    try:
+        datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return "T" in v or " " in v
+    except ValueError:
+        return False
+
+
+def _is_uuid(v: str) -> bool:
+    import uuid
+    try:
+        uuid.UUID(v)
+        return True
+    except ValueError:
+        return False
+
+
+# String formats the checker understands; any other format is treated as valid.
+FORMATS = {
+    "email": lambda v: __import__("re").fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", v) is not None,
+    "date": _is_date,
+    "date-time": _is_datetime,
+    "uuid": _is_uuid,
+}
+
+
 def _body_problem(spec: dict, schema, body) -> str | None:
     """Why `body` is invalid under the request schema, or None if it is valid.
 
-    Covers what acceptance tests use: required fields, JSON types, string lengths, number
-    ranges, enums and additionalProperties: false. Unknown constructs count as valid.
+    Covers what acceptance tests use: required fields, property counts, JSON types, string
+    lengths and patterns, number ranges (inclusive and exclusive, OpenAPI 3.0 and 3.1 forms),
+    multipleOf, enums and additionalProperties: false. Unknown constructs count as valid, so
+    the check can only ever under-report, never reject a correct test.
     """
+    import re
     from ..validation.contract_validator import _resolve, _types
 
     schema = _resolve(spec, schema)
@@ -55,6 +95,10 @@ def _body_problem(spec: dict, schema, body) -> str | None:
     for name in schema.get("required") or []:
         if name not in body:
             return f"required field {name!r} is missing"
+    if schema.get("minProperties") is not None and len(body) < schema["minProperties"]:
+        return f"the body has {len(body)} field(s), fewer than the minimum {schema['minProperties']}"
+    if schema.get("maxProperties") is not None and len(body) > schema["maxProperties"]:
+        return f"the body has {len(body)} field(s), more than the maximum {schema['maxProperties']}"
     if schema.get("additionalProperties") is False:
         extra = sorted(set(body) - set(props))
         if extra:
@@ -75,11 +119,34 @@ def _body_problem(spec: dict, schema, body) -> str | None:
                 return f"{name!r} has length {len(value)}, below the minimum {lo}"
             if hi is not None and len(value) > hi:
                 return f"{name!r} has length {len(value)}, above the maximum {hi}"
+            fmt = rule.get("format")
+            if fmt in FORMATS and not FORMATS[fmt](value):
+                return f"{name!r} is not a valid {fmt}"
+            if isinstance(rule.get("pattern"), str):
+                try:
+                    if not re.search(rule["pattern"], value):
+                        return f"{name!r} does not match the pattern {rule['pattern']}"
+                except re.error:
+                    pass  # a pattern Python cannot read: treat as valid
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if rule.get("minimum") is not None and value < rule["minimum"]:
                 return f"{name!r} is {value}, below the minimum {rule['minimum']}"
             if rule.get("maximum") is not None and value > rule["maximum"]:
                 return f"{name!r} is {value}, above the maximum {rule['maximum']}"
+            ex_lo, ex_hi = rule.get("exclusiveMinimum"), rule.get("exclusiveMaximum")
+            if ex_lo is True:  # OpenAPI 3.0 form: exclusiveMinimum: true with minimum
+                ex_lo = rule.get("minimum")
+            if ex_hi is True:
+                ex_hi = rule.get("maximum")
+            if isinstance(ex_lo, (int, float)) and not isinstance(ex_lo, bool) and value <= ex_lo:
+                return f"{name!r} is {value}, not above the exclusive minimum {ex_lo}"
+            if isinstance(ex_hi, (int, float)) and not isinstance(ex_hi, bool) and value >= ex_hi:
+                return f"{name!r} is {value}, not below the exclusive maximum {ex_hi}"
+            step = rule.get("multipleOf")
+            if isinstance(step, (int, float)) and not isinstance(step, bool) and step > 0:
+                ratio = value / step
+                if abs(ratio - round(ratio)) > 1e-9:
+                    return f"{name!r} is {value}, not a multiple of {step}"
         if "enum" in rule and value not in rule["enum"]:
             return f"{name!r} is not one of {rule['enum']}"
     return None
@@ -109,17 +176,22 @@ def _route_patterns(spec: dict) -> list[tuple[str, re.Pattern, str]]:
             for method, path, _ in operations(spec)]
 
 
-def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle) -> list[str]:
+def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[str] | None = None,
+                    taken_names: set[str] | None = None) -> list[str]:
+    """Problems with a set of scenarios. `required`: criteria this set must cover (default all);
+    `taken_names`: names already used by earlier batches."""
     problems: list[str] = []
     routes = _route_patterns(bundle.openapi)
     criteria = {c.id for c in bundle.criteria}
+    must_cover = criteria if required is None else required
+    taken = taken_names or set()
     covered: set[str] = set()
     names: set[str] = set()
 
     if not sfile.scenarios:
         return ["no scenarios were returned"]
     for s in sfile.scenarios:
-        if s.name in names:
+        if s.name in names or s.name in taken:
             problems.append(f"{s.name!r}: duplicate scenario name")
         names.add(s.name)
         if not s.criteria:
@@ -140,7 +212,20 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle) -> list[str]:
             match = next(((m, p) for m, rx, p in routes if m == step.method and rx.match(path)), None)
             if match is None:
                 problems.append(f"{s.name!r} step {i}: {step.method} {step.path} is not in the spec")
-            elif step.sends_body and isinstance(step.body, dict) and step.expect.status is not None:
+            if match is not None and (step.expect.json_each_subset is not None or step.expect.json_length is not None):
+                from ..validation.contract_validator import _json_schema, _object
+                op = bundle.openapi["paths"][match[1]][match[0].lower()]
+                codes = sorted(str(c) for c in (op.get("responses") or {}) if str(c).startswith("2"))
+                body_schema = _json_schema(bundle.openapi, (op.get("responses") or {}).get(codes[0])) if codes else None
+                is_list = body_schema is not None and _object(bundle.openapi, body_schema)[2]
+                if body_schema is not None and not is_list:
+                    problems.append(f"{s.name!r} step {i}: checks the response as a list, but the spec says "
+                                    f"{match[0]} {match[1]} returns an object; check its fields with json_subset")
+                elif step.expect.json_length is not None and "?" not in step.path:
+                    problems.append(f"{s.name!r} step {i}: counts the items of an unfiltered list, which depends "
+                                    "on what other scenarios created; filter by a value only this scenario uses "
+                                    "(for example a unique category) or use json_each_subset")
+            if match is not None and step.sends_body and isinstance(step.body, dict) and step.expect.status is not None:
                 op = bundle.openapi["paths"][match[1]][match[0].lower()]
                 req = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema")
                 if req is not None and not _literal_path_invalid(bundle.openapi, op, match[1], path):
@@ -175,20 +260,41 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle) -> list[str]:
                             "value sent")
             saved |= set(step.save)
 
-    for c in sorted(criteria - covered, key=lambda x: int(x.split("-")[1])):
+    for c in sorted(must_cover - covered, key=lambda x: int(x.split("-")[1])):
         problems.append(f"{c}: no scenario checks this criterion")
     return problems
 
 
-def _parse(bundle: SpecBundle):
+MAX_REPEAT = 100_000
+
+
+def expand_repeats(value):
+    """Replace {"$repeat": "a", "times": 101} with "aaa...a" (exactly 101), anywhere in a value.
+
+    Long boundary strings written out by the model were miscounted and, for big limits, ran
+    away into answers of 100,000+ characters. The shorthand keeps answers small and exact.
+    """
+    if isinstance(value, dict):
+        if set(value) == {"$repeat", "times"} and isinstance(value["$repeat"], str) \
+                and isinstance(value["times"], int) and not isinstance(value["times"], bool) \
+                and 0 <= value["times"] * max(len(value["$repeat"]), 1) <= MAX_REPEAT:
+            return value["$repeat"] * value["times"]
+        return {k: expand_repeats(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_repeats(v) for v in value]
+    return value
+
+
+def _parse(bundle: SpecBundle, required: set[str] | None = None, taken: set[str] | None = None):
     def parse(answer: object) -> tuple[ScenarioFile | None, list[str]]:
+        answer = expand_repeats(answer)
         try:
             sfile = ScenarioFile.model_validate({"scenarios": (answer or {}).get("scenarios")}
                                                 if isinstance(answer, dict) else answer)
         except ValidationError as exc:
             return None, ["the answer does not match the required JSON shape",
                           *(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:10])]
-        return sfile, check_scenarios(sfile, bundle)
+        return sfile, check_scenarios(sfile, bundle, required=required, taken_names=taken)
     return parse
 
 
@@ -198,15 +304,32 @@ def _needs_auth(spec: dict) -> bool:
 
 def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
                        max_attempts: int = 2) -> ScenarioFile:
-    """Return checked scenarios for the contract, or raise ContractViolation."""
+    """Return checked scenarios for the contract, or raise ContractViolation.
+
+    Criteria are handled in batches of BATCH_SIZE, one call each, so every answer stays well
+    inside the output limit however large the API is. Each batch is checked (and retried) on
+    its own, must cover its own criteria, and may not reuse an earlier batch's names. The spec
+    and the full criteria list come first in every prompt, so the shared prefix is cached.
+    """
     import json
-    user = ("OpenAPI spec:\n" + json.dumps(bundle.openapi, indent=1) +
-            "\n\nAcceptance criteria:\n" +
-            "\n".join(f"- {c.id}: {c.text} (endpoints: {', '.join(c.endpoints)})" for c in bundle.criteria))
-    sfile = gateway.ask_checked(run_id=run_id, stage="scenarios", label="Scenario generator",
-                                system=(PROMPTS / "scenarios.md").read_text(), user=user,
-                                parse=_parse(bundle), max_attempts=max_attempts,
-                                max_tokens=MAX_OUTPUT_TOKENS)
+    system = (PROMPTS / "scenarios.md").read_text()
+    contract = ("OpenAPI spec:\n" + json.dumps(bundle.openapi, indent=1) + "\n\nAll acceptance criteria:\n"
+                + "\n".join(f"- {c.id}: {c.text} (endpoints: {', '.join(c.endpoints)})" for c in bundle.criteria))
+    batches = [bundle.criteria[i:i + BATCH_SIZE] for i in range(0, len(bundle.criteria), BATCH_SIZE)]
+    scenarios: list[Scenario] = []
+    for n, batch in enumerate(batches, 1):
+        ids = [c.id for c in batch]
+        taken = {s.name for s in scenarios}
+        user = (contract + f"\n\nWrite the scenarios for these criteria only: {', '.join(ids)}."
+                + (f"\nThese scenario names are already used; do not reuse them: {', '.join(sorted(taken))}"
+                   if taken else ""))
+        part = gateway.ask_checked(run_id=run_id, stage=f"scenarios.{n}" if len(batches) > 1 else "scenarios",
+                                   label=f"Scenario generator (batch {n} of {len(batches)})"
+                                   if len(batches) > 1 else "Scenario generator",
+                                   system=system, user=user, parse=_parse(bundle, set(ids), taken),
+                                   max_attempts=max_attempts, max_tokens=MAX_OUTPUT_TOKENS)
+        scenarios += part.scenarios
+    sfile = ScenarioFile(scenarios=scenarios)
     # Spec tests on protected endpoints run as alice. Set by us, never by the model.
     auth = AuthHeader(header="Authorization", value=bearer("alice")) if _needs_auth(bundle.openapi) else None
     return ScenarioFile(auth=auth, scenarios=sfile.scenarios)

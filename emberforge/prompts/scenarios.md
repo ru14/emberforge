@@ -42,16 +42,24 @@ Rules:
   boundary, validation, error-handling, business-logic.
 - Each scenario creates the data it needs; never assume a record or id exists unless an
   earlier step in the same scenario created it and saved its id.
-- All scenarios run against one shared server, in any order. Never assert on totals that
-  other scenarios could change: use json_each_subset (for example every listed item belongs
-  to alice), not json_length, on lists.
+- All scenarios run against one shared server, in any order, so the data is never empty and
+  never just yours. Never assert on totals other scenarios could change, and never test an
+  "empty" state of the whole collection. To check filtering or an empty result, create records
+  with a value no other scenario uses (for example a category named after the scenario) and
+  filter by it; then json_length is safe. Otherwise use json_each_subset.
+- json_each_subset and json_length are only for endpoints whose response is a JSON array. If
+  the spec returns an object (for example one that wraps a list), check it with json_subset.
 - Prefer exact status codes. Use a list only where the contract genuinely allows several.
 - "json" is always sent as valid JSON, so a scenario cannot send a malformed body. Do not write
   scenarios that expect 400 for malformed JSON; separate spec tests cover that. Test invalid
   values (wrong types, missing fields, out-of-range values) and expect 422.
 - For limits, test both sides of the boundary (for example a 100-character title is
   accepted and a 101-character one is rejected with 422).
+- Never write out a string longer than 20 characters by hand. Use the repeat shorthand, which
+  EmberForge expands exactly before the test runs: {"$repeat": "a", "times": 101} becomes a
+  string of 101 "a" characters. Example: "json": {"title": {"$repeat": "a", "times": 101}}.
 - Cover: success paths, a missing token and an invalid token on protected endpoints, one user
   acting on another user's data, not-found ids, invalid and boundary input, and every
   business rule in the criteria.
-- Write between 1.5 and 3 scenarios per acceptance criterion in total; quality over quantity.
+- Write at least two scenarios for every acceptance criterion (the same rule with different
+  data, values or users), and at most three, so some can be held back as hidden tests.

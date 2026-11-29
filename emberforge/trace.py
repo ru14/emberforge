@@ -58,6 +58,7 @@ def export(store: Store, out_dir: Path, *, include_content: bool = True) -> tupl
     by_stage: dict[str, list[float]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0.0])
     for stage, tin, tout, cached, reasoning, cost, _ in rows:
         key = stage.rsplit("-", 1)[0] if stage.rsplit("-", 1)[-1].isdigit() else stage
+        key = key.split(".", 1)[0]  # scenarios.2 (a batch) -> scenarios
         acc = by_stage[key]
         acc[0] += 1; acc[1] += tin; acc[2] += tout; acc[3] += cached; acc[4] += reasoning; acc[5] += cost
     total = [sum(v[i] for v in by_stage.values()) for i in range(6)]

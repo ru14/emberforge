@@ -197,7 +197,8 @@ def test_requirements_loading(tmp_path):
 
 def test_prompt_matches_the_validator():
     """The prompt must ask for every response the validator requires."""
-    prompt = (ROOT / "emberforge" / "prompts" / "spec.md").read_text()
+    prompt = ((ROOT / "emberforge" / "prompts" / "spec.md").read_text()
+              + (ROOT / "emberforge" / "prompts" / "criteria.md").read_text())
     for needle in ["3.1.0", "401", "404", "422", "BearerAuth", "AC-1", "METHOD /path"]:
         assert needle in prompt
 
@@ -239,7 +240,8 @@ def test_dangling_references_are_caught():
 
 def test_prompt_asks_for_components_before_paths():
     prompt = (ROOT / "emberforge" / "prompts" / "spec.md").read_text()
-    assert '"openapi", "info", "components", "paths"' in prompt
+    assert prompt.index("\ncomponents:") < prompt.index("\npaths:")
+    assert "Return YAML only" in prompt
 
 
 def test_string_detail_on_422_is_caught():
@@ -257,3 +259,72 @@ def test_string_detail_on_422_is_caught():
         s["paths"]["/todos"]["post"]["responses"]["422"]["content"] = {
             "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
     assert check_spec(bundle(spec=broken(list_422))).ok
+
+
+def test_nested_criteria_are_lifted_out(make_settings, tmp_path):
+    """Found by a real run: the model put criteria, assumptions and gaps inside the OpenAPI doc."""
+    nested = {"openapi": {**GOOD_SPEC, "criteria": GOOD_CRITERIA, "assumptions": ["a"], "gaps": ["g"]}}
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [json.dumps(nested)])
+    bundle, check = generate_spec(gw, run_id="r", requirements=REQS)
+    assert check.ok and len(bundle.criteria) == 2 and bundle.assumptions == ["a"]
+    assert "criteria" not in bundle.openapi and len(sent) == 1
+
+
+def test_missing_paths_is_named_plainly(make_settings, tmp_path):
+    """Found by a real run: the model stopped after components, with no paths at all."""
+    no_paths = {"openapi": {k: v for k, v in GOOD_SPEC.items() if k != "paths"}}
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [json.dumps(no_paths), GOOD_ANSWER])
+    generate_spec(gw, run_id="r", requirements=REQS)
+    assert len(sent) == 2
+    assert 'the document has no "paths"' in sent[1]
+
+
+def test_two_calls_document_then_criteria(make_settings, tmp_path):
+    """Normal flow: the first call returns only the OpenAPI document, the second the criteria."""
+    doc_only = json.dumps(GOOD_SPEC)
+    crit = json.dumps({"criteria": GOOD_CRITERIA, "assumptions": ["x"], "gaps": []})
+    gw, sent, store = scripted_gateway(make_settings, tmp_path, [doc_only, crit])
+    bundle, check = generate_spec(gw, run_id="r", requirements=REQS)
+    assert check.ok and len(bundle.criteria) == 2 and bundle.assumptions == ["x"]
+    assert len(sent) == 2 and '"paths"' in sent[1] and "Users manage their own todos." in sent[1]
+    assert {s for (s,) in store.db.execute("SELECT stage FROM model_calls")} == {"spec-1", "criteria-1"}
+
+
+def test_bad_criteria_retry_only_the_criteria_call(make_settings, tmp_path):
+    doc_only = json.dumps(GOOD_SPEC)
+    bad = json.dumps({"criteria": [{"id": "AC-1", "text": "x", "endpoints": ["GET /nope"]}]})
+    good = json.dumps({"criteria": GOOD_CRITERIA})
+    gw, sent, store = scripted_gateway(make_settings, tmp_path, [doc_only, bad, good])
+    generate_spec(gw, run_id="r", requirements=REQS)
+    assert len(sent) == 3 and "'GET /nope', which is not in the spec" in sent[2]
+    assert [s for (s,) in store.db.execute("SELECT stage FROM model_calls ORDER BY id")] == \
+        ["spec-1", "criteria-1", "criteria-2"]
+
+
+def test_yaml_document_with_number_keys(make_settings, tmp_path):
+    """The spec now comes back as YAML: unquoted status codes and versions must still work."""
+    import yaml as _yaml
+    text = _yaml.safe_dump(GOOD_SPEC, sort_keys=False).replace("'201':", "201:").replace("'401':", "401:")
+    text = text.replace("version: 1.0.0", "version: 1.0")
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path,
+                                   ["```yaml\n" + text + "```", json.dumps({"criteria": GOOD_CRITERIA})])
+    bundle, check = generate_spec(gw, run_id="r", requirements=REQS)
+    assert check.ok, check.problems
+    assert "201" in bundle.openapi["paths"]["/todos"]["post"]["responses"]
+    assert bundle.openapi["info"]["version"] == "1.0"
+
+
+def test_leaked_schemas_are_moved_back(make_settings, tmp_path):
+    """Found by a real run: schemas ended up next to `components` instead of inside it."""
+    leaked = {**GOOD_SPEC, "TodoCreate": {"type": "object", "properties": {"title": {"type": "string"}}}}
+    gw, _, _ = scripted_gateway(make_settings, tmp_path, [json.dumps(leaked), json.dumps({"criteria": GOOD_CRITERIA})])
+    bundle, _ = generate_spec(gw, run_id="r", requirements=REQS)
+    assert "TodoCreate" not in bundle.openapi
+    assert "TodoCreate" in bundle.openapi["components"]["schemas"]
+
+
+def test_invalid_yaml_is_retried(make_settings, tmp_path):
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path,
+                                   ["paths: [unclosed", json.dumps(GOOD_SPEC), json.dumps({"criteria": GOOD_CRITERIA})])
+    generate_spec(gw, run_id="r", requirements=REQS)
+    assert "not valid YAML" in sent[1] and len(sent) == 3

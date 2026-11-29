@@ -294,3 +294,118 @@ def test_invalid_literal_path_explains_a_422():
     patch_zero = sc("patch id zero", tags=["validation"], steps=[
         {"method": "PATCH", "path": "/todos/0", "headers": ALICE, "json": {"title": "fine"}, "expect": {"status": 422}}])
     assert problems_for([*GOOD, patch_zero], SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)) == []
+
+
+@pytest.mark.parametrize("rule, body, valid", [
+    # Found by the inventory run: these rules were ignored, so correct 422 tests were rejected.
+    ({"price": {"type": "number", "exclusiveMinimum": 0}}, {"price": 0}, False),
+    ({"price": {"type": "number", "exclusiveMinimum": 0}}, {"price": -10.0}, False),
+    ({"price": {"type": "number", "exclusiveMinimum": 0}}, {"price": 0.01}, True),
+    ({"price": {"type": "number", "minimum": 0, "exclusiveMinimum": True}}, {"price": 0}, False),  # 3.0 form
+    ({"price": {"type": "number", "exclusiveMaximum": 100}}, {"price": 100}, False),
+    ({"price": {"type": "number", "multipleOf": 0.01}}, {"price": 9.99}, True),
+    ({"price": {"type": "number", "multipleOf": 0.01}}, {"price": 9.999}, False),
+    ({"sku": {"type": "string", "pattern": "^[A-Z]+-\\d+$"}}, {"sku": "ABC-12"}, True),
+    ({"sku": {"type": "string", "pattern": "^[A-Z]+-\\d+$"}}, {"sku": "abc"}, False),
+])
+def test_number_and_pattern_rules(rule, body, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": rule}
+    assert (_body_problem({}, schema, body) is None) == valid
+
+
+def test_property_count_rules():
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "minProperties": 1, "maxProperties": 2,
+              "properties": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}}}
+    assert "fewer than the minimum 1" in _body_problem({}, schema, {})
+    assert "more than the maximum 2" in _body_problem({}, schema, {"a": "x", "b": "y", "c": "z"})
+    assert _body_problem({}, schema, {"a": "x"}) is None
+
+
+@pytest.mark.parametrize("fmt, value, valid", [
+    # Found by the vague inventory run: format: email was ignored, so correct 422 tests were rejected.
+    ("email", "notanemailaddress", False), ("email", "missing-at-sign.com", False), ("email", "a@b.co", True),
+    ("date", "2026-11-28", True), ("date", "28/11/2026", False),
+    ("date-time", "2026-11-28T17:00:00Z", True), ("date-time", "tomorrow", False),
+    ("uuid", "123e4567-e89b-12d3-a456-426614174000", True), ("uuid", "nope", False),
+    ("hostname", "anything at all", True),  # unknown formats never cause a rejection
+])
+def test_string_formats(fmt, value, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": {"f": {"type": "string", "format": fmt}}}
+    assert (_body_problem({}, schema, {"f": value}) is None) == valid
+
+
+# repeat shorthand and batching --------------------------------------------------------------
+def test_repeat_shorthand_is_expanded_exactly():
+    v = sg.expand_repeats({"json": {"title": {"$repeat": "a", "times": 101}, "n": [{"$repeat": "xy", "times": 3}]}})
+    assert v == {"json": {"title": "a" * 101, "n": ["xyxyxy"]}}
+    assert sg.expand_repeats({"$repeat": "a", "times": True}) == {"$repeat": "a", "times": True}  # not an int
+    assert sg.expand_repeats({"$repeat": "a", "times": 10**9}) == {"$repeat": "a", "times": 10**9}  # too big
+    assert sg.expand_repeats({"$repeat": "a", "times": 3, "x": 1}) == {"$repeat": "a", "times": 3, "x": 1}
+
+
+def test_repeat_shorthand_feeds_the_boundary_checks(make_settings, tmp_path):
+    over = sc("title of 101 is rejected", tags=["boundary"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE,
+         "json": {"title": {"$repeat": "a", "times": 101}}, "expect": {"status": 422}}])
+    at = sc("title of 100 is rejected", tags=["boundary"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE,
+         "json": {"title": {"$repeat": "a", "times": 100}}, "expect": {"status": 422}}])
+    bundle = SpecBundle(openapi=LIMITED, criteria=GOOD_CRITERIA)
+    gw, _, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, over])])
+    sfile = sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+    assert [s for s in sfile.scenarios if s.name == "title of 101 is rejected"][0].steps[0].body["title"] == "a" * 101
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, at]), answer([*GOOD, at])])
+    with pytest.raises(ContractViolation):  # 100 is allowed, so expecting 422 is impossible
+        sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+
+
+def test_criteria_are_generated_in_batches(make_settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(sg, "BATCH_SIZE", 1)
+    batch1 = [sc("create returns 201", criteria=["AC-1"]), sc("create again", criteria=["AC-1"])]
+    batch2 = [sc("unknown todo is 404", criteria=["AC-2"], tags=["error-handling"], steps=[
+        {"method": "GET", "path": "/todos/99999", "headers": ALICE, "expect": {"status": 404}}])]
+    gw, sent, store = scripted_gateway(make_settings, tmp_path, [answer(batch1), answer(batch2)])
+    sfile = sg.generate_scenarios(gw, run_id="r", bundle=BUNDLE)
+    assert len(sfile.scenarios) == 3 and len(sent) == 2
+    assert "these criteria only: AC-1." in sent[0] and "these criteria only: AC-2." in sent[1]
+    assert "create returns 201" in sent[1]  # later batches are told which names are taken
+    assert store.stage_costs("r").keys() == {"scenarios"}
+
+
+def test_a_batch_must_cover_its_own_criteria_and_use_new_names(make_settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(sg, "BATCH_SIZE", 1)
+    first = [sc("create returns 201", criteria=["AC-1"])]
+    reused = [sc("create returns 201", criteria=["AC-2"])]  # same name, and does not cover AC-2's endpoint use
+    fixed = [sc("unknown todo is 404", criteria=["AC-2"], tags=["error-handling"], steps=[
+        {"method": "GET", "path": "/todos/5", "headers": ALICE, "expect": {"status": 404}}])]
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer(first), answer(reused), answer(fixed)])
+    sg.generate_scenarios(gw, run_id="r", bundle=BUNDLE)
+    assert len(sent) == 3 and "duplicate scenario name" in sent[2]
+
+
+def test_list_assertions_must_match_the_response_shape():
+    """Found by the inventory runs: 'empty inventory returns []' on a shared server, and list
+    checks on an endpoint whose spec returns an object; repairs chased both."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos"]["get"] = {
+        "operationId": "list", "summary": "l", "security": [{"BearerAuth": []}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {
+            "type": "array", "items": {"type": "object"}}}}}, "401": {"description": "x"}}}
+    spec["paths"]["/todos/{todo_id}"]["get"]["responses"]["200"] = {
+        "description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}
+    bundle = SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)
+
+    def get(path, expect, name):
+        return sc(name, criteria=["AC-1"], steps=[{"method": "GET", "path": path, "headers": ALICE, "expect": expect}])
+    problems = problems_for([*GOOD,
+                             get("/todos", {"status": 200, "json_length": 0}, "empty list"),
+                             get("/todos/1", {"status": 200, "json_each_subset": {"a": 1}}, "object as list")], bundle)
+    assert any("counts the items of an unfiltered list" in p for p in problems)
+    assert any("checks the response as a list, but the spec says GET /todos/{todo_id} returns an object" in p
+               for p in problems)
+    ok = [get("/todos?category=only-mine", {"status": 200, "json_length": 0}, "filtered count"),
+          get("/todos", {"status": 200, "json_each_subset": {"owner": "alice"}}, "each item")]
+    assert problems_for([*GOOD, *ok], bundle) == []

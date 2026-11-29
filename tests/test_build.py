@@ -62,11 +62,12 @@ def run_build(tmp_path, monkeypatch, answers):
     stages = []
 
     def fake_chat_json(self, **kw):
-        stage = kw["stage"].rsplit("-", 1)[0]
+        stage = kw["stage"].rsplit("-", 1)[0].split(".", 1)[0]
         stages.append(kw["stage"])
         answer = answers[stage]
         return answer(kw) if callable(answer) else answer
     monkeypatch.setattr(Gateway, "chat_json", fake_chat_json)
+    monkeypatch.setattr(Gateway, "chat_yaml", fake_chat_json)  # the spec stage asks for YAML
     reqs = tmp_path / "requirements.md"
     reqs.write_text((ROOT / "examples" / "requirements" / "todo.md").read_text())
     s = Settings(api_base="x", api_key="x", model="x", price_in_per_mtok=1, price_out_per_mtok=1,
@@ -77,7 +78,7 @@ def run_build(tmp_path, monkeypatch, answers):
 def test_build_from_requirements_to_verified(tmp_path, monkeypatch):
     report, stages = run_build(tmp_path, monkeypatch, stand_in_answers(tmp_path))
     assert report.status == "verified", report.model_dump_json(include={"reasons", "failing_tests", "notes"}, indent=1)
-    assert stages == ["spec-1", "scenarios-1", "code-1", "repair-1"]
+    assert stages == ["spec-1", "scenarios-1", "code-1", "repair-1"]  # criteria came with the spec
     assert report.contract_checked and report.repair_rounds_used == 1 and report.hidden.total >= 3
     assert "The locked scenario files were unchanged." in report.reasons
     run_dir = tmp_path / "home" / "runs" / report.run_id
