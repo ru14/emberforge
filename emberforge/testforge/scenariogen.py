@@ -78,7 +78,7 @@ FORMATS = {
 }
 
 
-def _body_problem(spec: dict, schema, body) -> str | None:
+def _body_problem(spec: dict, schema, body, partial: bool = False) -> str | None:
     """Why `body` is invalid under the request schema, or None if it is valid.
 
     Covers what acceptance tests use: required fields, property counts, JSON types, string
@@ -93,6 +93,8 @@ def _body_problem(spec: dict, schema, body) -> str | None:
     if not isinstance(schema, dict) or not isinstance(body, dict):
         return None
     props = {k: _resolve(spec, v) for k, v in (schema.get("properties") or {}).items()}
+    if partial:  # an expected subset of a response: only the values given are checked
+        return _values_problem(spec, props, body)
     for name in schema.get("required") or []:
         if name not in body:
             return f"required field {name!r} is missing"
@@ -104,6 +106,13 @@ def _body_problem(spec: dict, schema, body) -> str | None:
         extra = sorted(set(body) - set(props))
         if extra:
             return f"unknown field(s) {extra}"
+    return _values_problem(spec, props, body)
+
+
+def _values_problem(spec: dict, props: dict, body: dict, partial: bool = False) -> str | None:
+    import re
+
+    from ..validation.contract_validator import _resolve, _types
     json_type = {str: "string", bool: "boolean", int: "integer", float: "number",
                  list: "array", dict: "object", type(None): "null"}
     for name, value in body.items():
@@ -159,11 +168,11 @@ def _body_problem(spec: dict, schema, body) -> str | None:
             items = _resolve(spec, rule.get("items"))
             for n, item in enumerate(value):
                 if isinstance(item, dict) and isinstance(items, dict):
-                    inner = _body_problem(spec, items, item)
+                    inner = _body_problem(spec, items, item, partial)
                     if inner:
                         return f"{name!r}[{n}]: {inner}"
         if isinstance(value, dict) and (rule.get("properties") or rule.get("required")):
-            inner = _body_problem(spec, rule, value)
+            inner = _body_problem(spec, rule, value, partial)
             if inner:
                 return f"{name!r}: {inner}"
     return None
@@ -182,6 +191,39 @@ def _allows_null(spec: dict, rule: dict) -> bool:
             if isinstance(sub, dict) and _allows_null(spec, sub):
                 return True
     return False
+
+
+def _without_placeholders(value):
+    """Drop expected values that are "{saved variable}" placeholders: they are filled in at run time."""
+    if isinstance(value, str) and VARIABLE.fullmatch(value):
+        return None
+    if isinstance(value, dict):
+        return {k: v2 for k, v in value.items() if (v2 := _without_placeholders(v)) is not None
+                or (v is None)}
+    if isinstance(value, list):
+        return [_without_placeholders(v) for v in value]
+    return value
+
+
+def _expectation_problem(spec: dict, op: dict, step) -> str | None:
+    """Why the expected success-response values are impossible under the response schema."""
+    from ..validation.contract_validator import _json_schema, _object
+
+    statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
+    codes = [str(c) for c in statuses if c is not None and 200 <= c < 300]
+    if not codes or len(codes) != len([c for c in statuses if c is not None]):
+        return None  # only check expectations that are purely about success responses
+    schema = _json_schema(spec, (op.get("responses") or {}).get(codes[0]))
+    if schema is None:
+        return None
+    props, _, is_array = _object(spec, schema)
+    if step.expect.json_subset is not None and isinstance(step.expect.json_subset, dict) and not is_array:
+        why = _values_problem(spec, props, _without_placeholders(step.expect.json_subset))
+        if why:
+            return why
+    if step.expect.json_each_subset is not None and isinstance(step.expect.json_each_subset, dict) and is_array:
+        return _values_problem(spec, props, _without_placeholders(step.expect.json_each_subset))
+    return None
 
 
 def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> bool:
@@ -244,6 +286,11 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
             match = next(((m, p) for m, rx, p in routes if m == step.method and rx.match(path)), None)
             if match is None:
                 problems.append(f"{s.name!r} step {i}: {step.method} {step.path} is not in the spec")
+            if match is not None and (step.expect.json_subset is not None or step.expect.json_each_subset is not None):
+                why = _expectation_problem(bundle.openapi, bundle.openapi["paths"][match[1]][match[0].lower()], step)
+                if why:
+                    problems.append(f"{s.name!r} step {i}: expects a response the spec does not allow: {why}. "
+                                    "Use a saved variable such as \"{id}\" for values the server assigns")
             if match is not None and (step.expect.json_each_subset is not None or step.expect.json_length is not None):
                 from ..validation.contract_validator import _json_schema, _object
                 op = bundle.openapi["paths"][match[1]][match[0].lower()]

@@ -453,3 +453,24 @@ def test_date_time_needs_a_timezone(value, valid):
     from emberforge.testforge.scenariogen import _body_problem
     schema = {"type": "object", "properties": {"start": {"type": "string", "format": "date-time"}}}
     assert (_body_problem({}, schema, {"start": value}) is None) == valid
+
+
+def test_expected_response_values_must_fit_the_spec():
+    """Found by the whiteboard build: a test expected "book_id": 0 where ids start at 1, and a
+    repair changed the API to match. Placeholders like "{todo_id}" are not judged."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos/{todo_id}"]["get"]["responses"]["200"] = {"description": "ok", "content": {
+        "application/json": {"schema": {"type": "object", "properties": {
+            "id": {"type": "integer", "minimum": 1}, "title": {"type": "string", "maxLength": 100}}}}}}
+    bundle = SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)
+
+    def read(expect, name):
+        return sc(name, criteria=["AC-2"], steps=[
+            {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "t"},
+             "expect": {"status": 201}, "save": {"todo_id": "id"}},
+            {"method": "GET", "path": "/todos/{todo_id}", "headers": ALICE, "expect": expect}])
+    bad = problems_for([*GOOD, read({"status": 200, "json_subset": {"id": 0}}, "zero id")], bundle)
+    assert any("'id' is 0, below the minimum 1" in p for p in bad)
+    ok = [read({"status": 200, "json_subset": {"id": "{todo_id}", "title": "t"}}, "placeholder id"),
+          read({"status": 404, "json_subset": {"detail": "x"}}, "error body not judged")]
+    assert problems_for([*GOOD, *ok], bundle) == []

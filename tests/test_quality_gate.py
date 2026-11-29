@@ -134,3 +134,17 @@ def test_net_gain_is_kept_unless_the_contract_breaks():
                                                    TestResult(id="s1", kind="scenario", outcome="passed"),
                                                    TestResult(id="s2", kind="scenario", outcome="passed")])
     assert not regression.compare(contract_before, contract_after).keep  # API drift is never kept
+
+
+def test_loosened_limits_are_drift():
+    """Found by the whiteboard build: a repair changed book_id's minimum from 1 to 0 to fit a bad test."""
+    def loosen(live):
+        live["components"]["schemas"]["TodoIn"]["properties"]["title"]["maxLength"] = 101
+    failed = mutate(loosen)
+    assert "field 'title' has maxLength 101, the spec says 100" in failed["POST /todos"]
+
+
+def test_limits_enforced_in_code_are_not_flagged():
+    def drop_limit(live):  # the app checks the length in code instead of declaring it
+        live["components"]["schemas"]["TodoIn"]["properties"]["title"].pop("maxLength")
+    assert "POST /todos" not in mutate(drop_limit)
