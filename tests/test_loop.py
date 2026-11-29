@@ -57,3 +57,78 @@ def test_repair_loop_reaches_verified(tmp_path, monkeypatch):
     # The saved report round-trips as JSON with the computed metrics included.
     saved = json.loads((tmp_path / "runs" / report.run_id / "report.json").read_text())
     assert saved["status"] == "verified" and saved["repair_rounds_used"] == 1
+
+
+# Rollback and contract checks in the real loop (local sandbox, stand-in model) --------------
+import importlib.util
+import shutil
+
+import yaml
+
+
+def _spec_of(source: str, tmp_path) -> dict:
+    path = tmp_path / "spec_source.py"
+    path.write_text(source)
+    s = importlib.util.spec_from_file_location("spec_source", path)
+    m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m)
+    return m.app.openapi()
+
+
+def _project(tmp_path, with_spec: bool) -> Path:
+    project = tmp_path / "project"
+    shutil.copytree(SAMPLE, project, ignore=shutil.ignore_patterns("__pycache__"))
+    if with_spec:  # the locked contract: what the fixed app exposes
+        (project / "spec.yaml").write_text(yaml.safe_dump(_spec_of(fixed_source(), tmp_path)))
+    return project
+
+
+def _run(tmp_path, project, answers):
+    sent = []
+
+    def fake_chat_json(self, **kw):
+        sent.append(kw["user"])
+        return {"explanation": f"attempt {len(sent)}", "files": [{"path": "main.py", "content": answers[len(sent) - 1]}]}
+    import pytest as _pytest
+    mp = _pytest.MonkeyPatch()
+    mp.setattr(Gateway, "chat_json", fake_chat_json)
+    try:
+        s = Settings(api_base="x", api_key="x", model="x", price_in_per_mtok=1, price_out_per_mtok=1,
+                     budget_usd=10, home=tmp_path / "home")
+        report = orchestrator.run_project(project, sandbox="local", max_rounds=3, max_examples=5,
+                                          settings=s, log=lambda m: None)
+    finally:
+        mp.undo()
+    return report, sent
+
+
+def test_a_repair_that_breaks_a_passing_test_is_rolled_back(tmp_path):
+    # Attempt 1 fixes both bugs but breaks the health check, which passed before.
+    # (Returning an empty list instead would not count: "every listed todo is alice's" is
+    # trivially true for an empty list, a weakness mutation testing is meant to expose.)
+    breaks_health = fixed_source().replace(
+        '    return {"status": "ok"}', '    raise HTTPException(500, "broken")')
+    assert breaks_health != fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [breaks_health, fixed_source()])
+
+    assert report.status == "verified", report.model_dump_json(include={"reasons", "failing_tests"}, indent=1)
+    assert [r.rolled_back for r in report.rounds] == [False, True, False]
+    assert any("GET /health" in x for x in report.rounds[1].regressed)
+    assert "was rolled back because it broke tests" in sent[1]  # the next repair is told why
+    assert report.best_round == 2 and report.rollbacks == 1
+    run_dir = tmp_path / "home" / "runs" / report.run_id
+    assert "rolled back" in (run_dir / "report.md").read_text()
+
+
+def test_a_repair_that_changes_the_contract_is_rolled_back(tmp_path):
+    # Attempt 1 fixes both bugs but turns the integer id into a string.
+    drifts = fixed_source().replace("    id: int\n", "    id: str\n").replace(
+        'todo = {"id": next_id,', 'todo = {"id": str(next_id),')
+    assert drifts != fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=True), [drifts, fixed_source()])
+
+    assert report.contract_checked and report.status == "verified", report.reasons
+    assert report.rounds[1].rolled_back
+    assert any("[contract]" in x for x in report.rounds[1].regressed)
+    assert "field 'id' is string, the spec says integer" in sent[1]
+    assert "The running API matches the locked spec." in report.reasons

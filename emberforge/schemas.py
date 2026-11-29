@@ -171,6 +171,9 @@ class RoundRecord(_Model):
     passed: int
     total: int
     repair: str | None = None  # explanation of the repair made after this round
+    fixed: list[str] = []       # tests this round's code fixed, compared with the best round before it
+    regressed: list[str] = []   # tests that passed in the best round before it and fail now
+    rolled_back: bool = False   # this round's code was discarded and the best round's restored
 
 
 class CallCost(_Model):
@@ -191,7 +194,15 @@ class Report(_Model):
     cost: CallCost
     budget_remaining_usd: float
     notes: list[str] = []
+    reasons: list[str] = []      # why the quality gate chose this status
+    best_round: int = 0          # the round whose code and results the run reports
+    contract_checked: bool = False
     failing_tests: list[TestResult] = []
+
+    @computed_field
+    @property
+    def rollbacks(self) -> int:
+        return sum(r.rolled_back for r in self.rounds)
 
     @computed_field
     @property

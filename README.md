@@ -13,9 +13,11 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | Module | Role |
 |---|---|
 | `emberforge/specforge.py` | Requirements to OpenAPI spec and numbered acceptance criteria (one model call, one retry) |
-| `emberforge/validation/contract_validator.py` | Checks a spec without the model: valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints |
+| `emberforge/validation/contract_validator.py` | Checks a spec without the model (valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints), and checks the running app against the locked spec every round |
 | `emberforge/prompts/` | Model instructions, one file per stage |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
+| `emberforge/testforge/regression.py` | Compares rounds test by test; a repair that breaks anything that passed is rolled back from a snapshot |
+| `emberforge/validation/quality_gate.py` | The only place a run's status is decided, with the reasons in plain sentences |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
 | `emberforge/testforge/scenariogen.py` | Writes scenarios from the contract before any code exists, splits them visible/hidden, and locks them |
 | `emberforge/codeforge.py` | Locked spec to `main.py`; the Dockerfile and package list come from a fixed template, never the model |
@@ -37,7 +39,11 @@ SpecForge, the scenario generator and CodeForge each run as their own command; t
 - **Spec tests** come from the API's OpenAPI document via Schemathesis: invalid and boundary inputs, response schemas, status codes, server errors. No model calls.
 - **Scenario tests** (`scenarios.json`) check business logic, authentication and permissions across several requests. About 30% are held back as a hidden set, split by a stable hash of the scenario name. RepairForge never sees them; they run once at the end.
 
-A run is `verified` only when both visible and hidden tests pass.
+If the project has a locked `spec.yaml`, every round also runs **contract tests**: the running app's OpenAPI document is compared with the locked spec (endpoints, authentication, status codes, field names and types), so a repair cannot quietly change the API to suit a test.
+
+Every round's code is snapshotted. A repair is kept only if it breaks nothing that passed before and leaves at least as many tests passing; otherwise it is **rolled back** and the next repair is told exactly what the rejected attempt broke. The run reports its best round, not its last.
+
+The **quality gate** decides the status: `verified` needs every visible test (spec, scenario, contract) and every hidden test to pass, with hidden tests present and the locked scenarios unchanged; `visible-only` means the hidden tests failed or did not exist; anything else is `failing`. The report says why.
 
 ## Quick start
 

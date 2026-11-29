@@ -178,3 +178,125 @@ def check_spec(bundle: SpecBundle) -> SpecCheck:
     for ep in sorted(known - covered):
         warnings.append(f"{ep}: no acceptance criterion covers this endpoint")
     return SpecCheck(problems=problems, warnings=warnings)
+
+
+# After coding: does the running app still match the locked spec? -------------------------
+
+CONTRACT_ERROR_CODES = ("401", "403", "404")  # behaviour the tests rely on being declared
+
+
+def _types(spec: dict, schema: Any) -> set[str]:
+    """JSON types a schema allows, ignoring null (FastAPI writes Optional as anyOf [T, null])."""
+    schema = _resolve(spec, schema)
+    if not isinstance(schema, dict):
+        return set()
+    if "type" in schema:
+        t = schema["type"]
+        return set(t if isinstance(t, list) else [t]) - {"null"}
+    found: set[str] = set()
+    for key in ("anyOf", "oneOf", "allOf"):
+        for sub in schema.get(key) or []:
+            found |= _types(spec, sub)
+    return found
+
+
+def _object(spec: dict, schema: Any) -> tuple[dict, set[str], bool]:
+    """(properties, required, is_array) of a JSON body schema; arrays are unwrapped to items."""
+    schema = _resolve(spec, schema)
+    is_array = isinstance(schema, dict) and "array" in _types(spec, schema)
+    if is_array:
+        schema = _resolve(spec, schema.get("items"))
+    if not isinstance(schema, dict):
+        return {}, set(), is_array
+    props = {k: _resolve(spec, v) for k, v in (schema.get("properties") or {}).items()}
+    return props, set(schema.get("required") or []), is_array
+
+
+def _json_schema(spec: dict, container: Any) -> Any:
+    container = _resolve(spec, container)
+    if not isinstance(container, dict):
+        return None
+    return ((container.get("content") or {}).get("application/json") or {}).get("schema")
+
+
+def _compare_fields(where: str, locked: dict, lspec: dict, live: dict, vspec: dict) -> list[str]:
+    diffs = []
+    for name, lschema in locked.items():
+        if name not in live:
+            diffs.append(f"{where}: field {name!r} is missing")
+            continue
+        want, got = _types(lspec, lschema), _types(vspec, live[name])
+        if want and got and not (want & got):
+            diffs.append(f"{where}: field {name!r} is {'/'.join(sorted(got))}, "
+                         f"the spec says {'/'.join(sorted(want))}")
+    return diffs
+
+
+def compare_operation(method: str, path: str, lop: dict, lspec: dict, vop: dict, vspec: dict) -> list[str]:
+    """Differences between one locked operation and the same operation in the running app."""
+    diffs: list[str] = []
+    lcodes = {str(c) for c in (lop.get("responses") or {})}
+    vcodes = {str(c) for c in (vop.get("responses") or {})}
+
+    success = sorted(c for c in lcodes if c.startswith("2"))
+    if success and success[0] not in vcodes:
+        diffs.append(f"returns {', '.join(sorted(c for c in vcodes if c.startswith('2'))) or 'no 2xx'}, "
+                     f"the spec says {success[0]}")
+    for code in CONTRACT_ERROR_CODES:
+        if code in lcodes and code not in vcodes:
+            diffs.append(f"does not declare the {code} response the spec requires")
+
+    if _uses_security(lop, lspec.get("security") or []) and not _uses_security(vop, vspec.get("security") or []):
+        diffs.append("does not require authentication, the spec does")
+
+    lparams = {p.get("name"): p for p in lop.get("parameters", []) if isinstance(p, dict) and p.get("in") == "path"}
+    vparams = {p.get("name"): p for p in vop.get("parameters", []) if isinstance(p, dict) and p.get("in") == "path"}
+    for name, lp in lparams.items():
+        want, got = _types(lspec, lp.get("schema")), _types(vspec, (vparams.get(name) or {}).get("schema"))
+        if name in vparams and want and got and not (want & got):
+            diffs.append(f"path parameter {name!r} is {'/'.join(sorted(got))}, the spec says {'/'.join(sorted(want))}")
+
+    if "requestBody" in lop:
+        if "requestBody" not in vop:
+            diffs.append("does not accept a request body, the spec defines one")
+        else:
+            lprops, lreq, _ = _object(lspec, _json_schema(lspec, lop["requestBody"]))
+            vprops, vreq, _ = _object(vspec, _json_schema(vspec, vop["requestBody"]))
+            diffs += _compare_fields("request body", lprops, lspec, vprops, vspec)
+            extra_required = sorted((vreq - lreq) & set(lprops))
+            if extra_required:
+                diffs.append(f"request body requires {extra_required}, which the spec makes optional")
+
+    if success and success[0] in vcodes:
+        lschema = _json_schema(lspec, (lop.get("responses") or {}).get(success[0]))
+        vschema = _json_schema(vspec, (vop.get("responses") or {}).get(success[0]))
+        if lschema is not None:
+            lprops, _, larray = _object(lspec, lschema)
+            vprops, _, varray = _object(vspec, vschema)
+            if vschema is None:
+                diffs.append(f"declares no JSON body for {success[0]}, the spec does")
+            elif larray != varray:
+                diffs.append(f"returns {'a list' if varray else 'an object'}, "
+                             f"the spec says {'a list' if larray else 'an object'}")
+            else:
+                diffs += _compare_fields(f"{success[0]} response", lprops, lspec, vprops, vspec)
+    return diffs
+
+
+def check_running(locked: dict, live: dict) -> list:
+    """One contract test per locked operation, plus one for endpoints the spec does not have."""
+    from ..schemas import TestResult
+
+    live_ops = {(m, p): op for m, p, op in operations(live)}
+    results = []
+    for method, path, lop in operations(locked):
+        name = f"{method} {path}"
+        vop = live_ops.pop((method, path), None)
+        diffs = ["the endpoint is missing"] if vop is None else compare_operation(method, path, lop, locked, vop, live)
+        results.append(TestResult(id=name, kind="contract", outcome="failed" if diffs else "passed",
+                                  message="; ".join(diffs)))
+    extras = sorted(f"{m} {p}" for m, p in live_ops)
+    results.append(TestResult(id="no endpoints beyond the spec", kind="contract",
+                              outcome="failed" if extras else "passed",
+                              message=f"endpoints not in the spec: {', '.join(extras)}" if extras else ""))
+    return results
