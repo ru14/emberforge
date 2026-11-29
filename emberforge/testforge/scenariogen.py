@@ -388,6 +388,66 @@ def expand_repeats(value):
     return value
 
 
+MISSING_UUID = "00000000-0000-4000-8000-000000000000"
+
+
+def _missing_value(spec: dict, schema) -> str | None:
+    """A path value that is valid for the parameter's schema but names nothing that exists, or
+    None when no such value can be made safely (a pattern, an enum, a tight range)."""
+    from ..validation.contract_validator import _resolve, _types
+    schema = _resolve(spec, schema) if schema is not None else {}
+    if not isinstance(schema, dict) or schema.get("enum") or schema.get("pattern"):
+        return None
+    types = _types(spec, schema) or {"string"}
+    if types & {"integer", "number"}:
+        top = schema.get("maximum")
+        return "999999999" if top is None or top >= 999999999 else None
+    if "string" not in types:
+        return None
+    if schema.get("format") == "uuid":
+        return MISSING_UUID
+    if schema.get("format"):
+        return None
+    value = "missing-0"
+    lo, hi = schema.get("minLength") or 0, schema.get("maxLength")
+    value = value + "0" * max(0, lo - len(value))
+    return value if hi is None or len(value) <= hi else None
+
+
+def fill_unknown_ids(sfile: ScenarioFile, spec: dict) -> int:
+    """Found in real runs: a "not found" test written as GET /books/{book_id}, copying the
+    contract's path template, where nothing ever saved book_id. The intent is plain (an id that
+    does not exist), so the placeholder is replaced by such an id, valid for the parameter's
+    schema. Only steps that expect 404 and nothing else are changed; anything else stays a problem
+    for the model to fix. Returns how many placeholders were filled."""
+    routes = _route_patterns(spec)
+    filled = 0
+    for s in sfile.scenarios:
+        saved: set[str] = set()
+        for step in s.steps:
+            statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
+            path, _, query = step.path.partition("?")
+            unknown = set(VARIABLE.findall(path)) - saved
+            if unknown and statuses == [404]:
+                match = next(((m, sp) for m, rx, sp in routes if m == step.method and rx.match(path)), None)
+                if match is not None:
+                    op = spec["paths"][match[1]][match[0].lower()]
+                    params = {q.get("name"): q.get("schema") for q in
+                              [*(spec["paths"][match[1]].get("parameters") or []), *(op.get("parameters") or [])]
+                              if isinstance(q, dict) and q.get("in") == "path"}
+                    segments = path.split("/")
+                    for k, (mine, theirs) in enumerate(zip(segments, match[1].split("/"))):
+                        var, param = VARIABLE.fullmatch(mine), VARIABLE.fullmatch(theirs)
+                        if var and param and var[1] in unknown:
+                            value = _missing_value(spec, params.get(param[1]))
+                            if value is not None:
+                                segments[k] = value
+                                filled += 1
+                    step.path = "/".join(segments) + (f"?{query}" if query else "")
+            saved |= set(step.save)
+    return filled
+
+
 def _parse(bundle: SpecBundle, required: set[str] | None = None, taken: set[str] | None = None):
     def parse(answer: object) -> tuple[ScenarioFile | None, list[str]]:
         answer = expand_repeats(answer)
@@ -397,6 +457,7 @@ def _parse(bundle: SpecBundle, required: set[str] | None = None, taken: set[str]
         except ValidationError as exc:
             return None, ["the answer does not match the required JSON shape",
                           *(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()[:10])]
+        fill_unknown_ids(sfile, bundle.openapi)
         return sfile, check_scenarios(sfile, bundle, required=required, taken_names=taken)
     return parse
 

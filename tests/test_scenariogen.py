@@ -518,3 +518,40 @@ def test_a_saved_id_in_the_body_takes_its_own_type():
         {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "b", "parent_id": "{first}"},
          "expect": {"status": 201}}])
     assert problems_for([*GOOD, again], bundle=SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)) == []
+
+
+def test_an_unsaved_id_in_a_not_found_test_becomes_a_missing_id():
+    """Found in real runs (a library build and 2 of 40 scale builds stopped on it): the model
+    wrote GET /todos/{todo_id} for "unknown todo is 404" without ever saving todo_id."""
+    unknown = sc("unknown todo is 404 copied template", criteria=["AC-2"], tags=["negative"], steps=[
+        {"method": "GET", "path": "/todos/{todo_id}", "headers": ALICE, "expect": {"status": 404}}])
+    sfile = ScenarioFile.model_validate({"scenarios": [*GOOD, unknown]})
+    assert sg.fill_unknown_ids(sfile, GOOD_SPEC) == 1
+    assert sfile.scenarios[-1].steps[0].path == "/todos/999999999"
+    assert sg.check_scenarios(sfile, BUNDLE) == []
+
+
+def test_only_not_found_steps_are_filled():
+    for status in (200, [404, 403], 403):
+        s = sc("reads an unsaved id", criteria=["AC-2"], steps=[
+            {"method": "GET", "path": "/todos/{todo_id}", "headers": ALICE, "expect": {"status": status}}])
+        sfile = ScenarioFile.model_validate({"scenarios": [*GOOD, s]})
+        assert sg.fill_unknown_ids(sfile, GOOD_SPEC) == 0, status
+        assert any("before any step saves it" in p for p in sg.check_scenarios(sfile, BUNDLE)), status
+    # a saved id is left alone
+    sfile = ScenarioFile.model_validate({"scenarios": GOOD})
+    assert sg.fill_unknown_ids(sfile, GOOD_SPEC) == 0 and sfile.scenarios[1].steps[1].path == "/todos/{todo_id}"
+
+
+@pytest.mark.parametrize("schema, value", [
+    ({"type": "integer"}, "999999999"),
+    ({"type": "string"}, "missing-0"),
+    ({"type": "string", "format": "uuid"}, sg.MISSING_UUID),
+    ({"type": "string", "minLength": 12}, "missing-0000"),
+    ({"type": "string", "maxLength": 4}, None),
+    ({"type": "string", "pattern": "^BK-[0-9]+$"}, None),
+    ({"type": "integer", "maximum": 100}, None),
+    ({"type": "string", "enum": ["a", "b"]}, None),
+])
+def test_missing_values_respect_the_parameter_schema(schema, value):
+    assert sg._missing_value(GOOD_SPEC, schema) == value

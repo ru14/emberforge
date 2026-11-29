@@ -104,6 +104,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("ping", help="make one tiny model call to check the key and settings (costs ~$0.0001)")
 
+    ui = sub.add_parser("studio", aliases=["ui"], help="EmberForge Studio: type, speak or upload requirements, watch the build live, read the code, try the API")
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
+
     cl = sub.add_parser("cleanup", help="remove Docker containers, networks and images left by crashed runs")
     cl.add_argument("--dry-run", action="store_true", help="list what would be removed, remove nothing")
     args = p.parse_args(argv)
@@ -190,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         md = run_scale(paths, out_dir=out, settings=settings, workers=args.workers, max_cost=args.max_cost,
                        max_examples=args.max_examples, log=log)
         print(md.read_text())
+        return 0
+    if args.cmd in ("studio", "ui"):
+        from .ui import serve_ui
+        serve_ui(settings, port=args.port, open_browser=not args.no_browser)
         return 0
     if args.cmd == "team":
         from .reporting.team_report import collect, write
