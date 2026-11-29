@@ -141,3 +141,24 @@ def test_a_rejected_repair_is_retried_not_the_end(tmp_path):
     assert report.status == "verified", report.notes
     assert any("attempt 1 was rejected before it was applied" in n for n in report.notes)
     assert "was rejected before it was applied" in sent[1] and "'subprocess' is not allowed" in sent[1]
+
+
+def test_a_repair_that_breaks_start_up_is_rolled_back(tmp_path):
+    """Found by the benchmark: a repaired app that crashed on start-up stopped the whole run."""
+    crashes = fixed_source().replace('app = FastAPI(title="Todo API", version="1.0.0")',
+                                     'app = FastAPI(title="Todo API", version="1.0.0")\nraise RuntimeError("boom on start-up")')
+    assert crashes != fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [crashes, fixed_source()])
+    assert report.status == "verified", report.notes
+    assert report.rounds[1].rolled_back
+    assert "the app no longer started" in sent[1] and "boom on start-up" in sent[1]
+
+
+def test_a_first_draft_that_does_not_start_can_be_repaired(tmp_path):
+    project = _project(tmp_path, with_spec=False)
+    main = project / "app" / "main.py"
+    main.write_text(main.read_text().replace('bearer = HTTPBearer', 'raise RuntimeError("draft crash")\nbearer = HTTPBearer'))
+    report, sent = _run(tmp_path, project, [fixed_source()])
+    assert report.rounds[0].passed == 0 and report.rounds[0].total == 1
+    assert "the app starts" in sent[0] and "draft crash" in sent[0]
+    assert report.status == "verified", report.notes

@@ -51,12 +51,13 @@ def _is_date(v: str) -> bool:
 
 
 def _is_datetime(v: str) -> bool:
+    """RFC 3339 date-time, as OpenAPI's format means: date, time and a timezone (Z or ±hh:mm)."""
     from datetime import datetime
     try:
-        datetime.fromisoformat(v.replace("Z", "+00:00"))
-        return "T" in v or " " in v
+        parsed = datetime.fromisoformat(v.replace("Z", "+00:00"))
     except ValueError:
         return False
+    return ("T" in v or "t" in v) and parsed.tzinfo is not None
 
 
 def _is_uuid(v: str) -> bool:
@@ -149,6 +150,22 @@ def _body_problem(spec: dict, schema, body) -> str | None:
                     return f"{name!r} is {value}, not a multiple of {step}"
         if "enum" in rule and value not in rule["enum"]:
             return f"{name!r} is not one of {rule['enum']}"
+        if isinstance(value, list):
+            lo, hi = rule.get("minItems"), rule.get("maxItems")
+            if lo is not None and len(value) < lo:
+                return f"{name!r} has {len(value)} item(s), fewer than the minimum {lo}"
+            if hi is not None and len(value) > hi:
+                return f"{name!r} has {len(value)} item(s), more than the maximum {hi}"
+            items = _resolve(spec, rule.get("items"))
+            for n, item in enumerate(value):
+                if isinstance(item, dict) and isinstance(items, dict):
+                    inner = _body_problem(spec, items, item)
+                    if inner:
+                        return f"{name!r}[{n}]: {inner}"
+        if isinstance(value, dict) and (rule.get("properties") or rule.get("required")):
+            inner = _body_problem(spec, rule, value)
+            if inner:
+                return f"{name!r}: {inner}"
     return None
 
 
@@ -246,10 +263,10 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 if req is not None and not _literal_path_invalid(bundle.openapi, op, match[1], path):
                     why = _body_problem(bundle.openapi, req, step.body)
                     wanted = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
-                    if why is None and all(c == 422 for c in wanted):
-                        problems.append(f"{s.name!r} step {i}: expects 422, but every value it sends is "
-                                        "valid under the spec (check string lengths and limits)")
-                    elif why is not None and all(200 <= c < 300 for c in wanted):
+                    # Only this direction is sound. A body valid under the schema may still be
+                    # rejected by a business rule the schema cannot express (check-out before
+                    # check-in, overlapping bookings), so "valid body, expects 422" is not flagged.
+                    if why is not None and all(200 <= c < 300 for c in wanted):
                         problems.append(f"{s.name!r} step {i}: expects success, but the body is invalid "
                                         f"under the spec: {why}")
             used = set(VARIABLE.findall(step.path))

@@ -262,8 +262,6 @@ def post(body, status, name="boundary case"):
 
 
 @pytest.mark.parametrize("body, status, needle", [
-    ({"title": "d" * 100}, 422, "every value it sends is valid"),        # the real miscount
-    ({"title": "ok", "priority": 5}, 422, "every value it sends is valid"),
     ({"title": "d" * 101}, 201, "length 101, above the maximum 100"),
     ({"title": ""}, 201, "below the minimum 1"),
     ({"done": True}, 201, "required field 'title' is missing"),
@@ -357,9 +355,11 @@ def test_repeat_shorthand_feeds_the_boundary_checks(make_settings, tmp_path):
     gw, _, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, over])])
     sfile = sg.generate_scenarios(gw, run_id="r", bundle=bundle)
     assert [s for s in sfile.scenarios if s.name == "title of 101 is rejected"][0].steps[0].body["title"] == "a" * 101
-    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, at]), answer([*GOOD, at])])
-    with pytest.raises(ContractViolation):  # 100 is allowed, so expecting 422 is impossible
-        sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+    # A valid body expecting 422 is allowed: a business rule the schema cannot express may
+    # explain it (found by the benchmark: "check-out equal to check-in" is valid per field).
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, at])])
+    sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+    assert len(sent) == 1
 
 
 def test_criteria_are_generated_in_batches(make_settings, tmp_path, monkeypatch):
@@ -422,3 +422,34 @@ def test_nullable_fields_accept_null(rule):
     schema = {"type": "object", "properties": {"gpa": rule}}
     assert _body_problem({}, schema, {"gpa": None}) is None
     assert _body_problem({}, {"type": "object", "properties": {"gpa": {"type": "number"}}}, {"gpa": None})
+
+
+def test_valid_body_expecting_422_is_not_flagged():
+    """The benchmark's hotel and appointment APIs reject per-field-valid bodies by business rule."""
+    assert problems_for([*GOOD, post({"title": "d" * 100}, 422)], LIMITED_BUNDLE) == []
+
+
+@pytest.mark.parametrize("rule, value, valid", [
+    # Found by the benchmark: minItems was ignored ("empty items rejected" orders test).
+    ({"type": "array", "minItems": 1, "items": {"type": "object"}}, [], False),
+    ({"type": "array", "maxItems": 2}, [1, 2, 3], False),
+    ({"type": "array", "minItems": 1, "items": {"type": "object",
+      "properties": {"quantity": {"type": "integer", "minimum": 1}}}}, [{"quantity": 0}], False),
+    ({"type": "array", "minItems": 1, "items": {"type": "object",
+      "properties": {"quantity": {"type": "integer", "minimum": 1}}}}, [{"quantity": 2}], True),
+    ({"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}, {}, False),
+])
+def test_arrays_and_nested_objects(rule, value, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    assert (_body_problem({}, {"type": "object", "properties": {"f": rule}}, {"f": value}) is None) == valid
+
+
+@pytest.mark.parametrize("value, valid", [
+    # Found by the benchmark: a date-time without a timezone was accepted as valid.
+    ("2026-12-01T09:00:00Z", True), ("2026-12-01T09:00:00+05:30", True),
+    ("2026-12-01T09:00:00", False), ("2026-12-01", False),
+])
+def test_date_time_needs_a_timezone(value, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": {"start": {"type": "string", "format": "date-time"}}}
+    assert (_body_problem({}, schema, {"start": value}) is None) == valid
