@@ -81,6 +81,7 @@ uv pip install --python .venv -e .
 cp .env.example .env                       # add your Meta Model API key
 .venv/bin/python -m emberforge ping         # one tiny call to check the key
 .venv/bin/python -m emberforge build examples/requirements/todo.md
+.venv/bin/python -m emberforge studio      # or the same in the browser, at http://127.0.0.1:8765
 ```
 
 Docker Desktop or OrbStack must be running: generated code only ever runs in the sandbox.
@@ -89,6 +90,7 @@ Docker Desktop or OrbStack must be running: generated code only ever runs in the
 
 | Command | What it does |
 |---|---|
+| `studio` | **EmberForge Studio**, a local web workspace: type, speak or upload requirements, watch the real build log live, read the generated code, send requests to the API in the sandbox (no Postman), open the quality and team reports, and reopen any past build |
 | `build <requirements>` | Requirements (`.md`, image, `.pdf`, `.wav`, `.mp3`) to a verified API; final code in the run's `final/` folder |
 | `check <app> <requirements> [--token NAME=TOKEN]` | **Test an API your team already wrote**: tests from the requirements against its real endpoints. Your folder is never changed; `--repair N` suggests fixes on a copy |
 | `coach <requirements>` | **Before building**: the 9-area requirements checklist, the decisions only the team can make, and an improved draft with every assumption marked "(suggested)" |
