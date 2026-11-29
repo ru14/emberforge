@@ -129,8 +129,18 @@ def render_html(r: Report) -> str:
         if t.gaps:
             parts += ["<ul>", *[f"<li>{_h(g)}</li>" for g in t.gaps], "</ul>"]
 
-    if q and q.requirements and (q.requirements.assumptions or q.requirements.gaps):
+    if q and q.requirements and (q.requirements.assumptions or q.requirements.gaps or q.requirements.checklist):
         parts.append("<h2>Requirements review</h2>")
+        if q.requirements.checklist:
+            c = q.requirements.counts()
+            marks = {"specified": '<span class="yes">specified</span>', "partly": "partly",
+                     "missing": '<span class="no">missing</span>'}
+            parts += [f"<p>{c.get('specified', 0)} of {len(q.requirements.checklist)} areas specified, "
+                      f"{c.get('partly', 0)} partly, {c.get('missing', 0)} missing. Judged by SpecForge against "
+                      "the requirements as written, with evidence.</p>",
+                      "<table><tr><th>Area</th><th>Status</th><th>Evidence</th></tr>",
+                      *[f"<tr><td>{_h(i.area)}</td><td>{marks.get(i.status, _h(i.status))}</td>"
+                        f"<td>{_h(i.evidence)}</td></tr>" for i in q.requirements.checklist], "</table>"]
         if q.requirements.assumptions:
             parts += ["<p><b>Assumptions SpecForge made</b></p><ul>",
                       *[f"<li>{_h(x)}</li>" for x in q.requirements.assumptions], "</ul>"]

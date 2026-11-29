@@ -41,6 +41,7 @@ Rules:
   - 404 on every operation with a path parameter;
   - 422 on every operation that takes a body, query or path parameter;
   - 400 on every operation with a request body (returned when the body is not valid JSON).
+- A 204 response has no body: give it a description only, never "content".
 - Error bodies: 400, 401, 403 and 404 return {"detail": "<message string>"}. 422 returns
   FastAPI's validation format, where "detail" is an array of objects with "loc" (array),
   "msg" (string) and "type" (string). Use separate schemas for the two shapes.

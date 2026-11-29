@@ -27,12 +27,32 @@ class AcceptanceCriterion(_Model):
     endpoints: list[str] = []  # e.g. "POST /todos"
 
 
+REQUIREMENT_AREAS = ("data", "endpoints", "success responses", "errors", "authentication",
+                     "permissions", "limits", "business rules", "edge cases")
+RequirementStatus = Literal["specified", "partly", "missing", "not applicable", "not assessed"]
+
+
+class RequirementCheck(_Model):
+    """How completely the requirements cover one area. From SpecForge, with evidence."""
+    model_config = ConfigDict(extra="ignore")
+    area: str
+    status: RequirementStatus
+    evidence: str = ""   # a short quote from the requirements, or what is missing
+
+
+def complete_checklist(items: list[RequirementCheck]) -> list[RequirementCheck]:
+    """One entry per known area, in a fixed order; areas the model skipped are "not assessed"."""
+    by_area = {i.area.strip().lower(): i for i in items}
+    return [by_area.get(a, RequirementCheck(area=a, status="not assessed")) for a in REQUIREMENT_AREAS]
+
+
 class SpecBundle(_Model):
     model_config = ConfigDict(extra="ignore")  # tolerate extra keys from the model
     openapi: dict[str, Any]
     criteria: list[AcceptanceCriterion] = Field(min_length=1)
     assumptions: list[str] = Field(default=[], max_length=20)  # what SpecForge decided itself
     gaps: list[str] = Field(default=[], max_length=20)         # what the requirements leave open
+    requirements_check: list[RequirementCheck] = []            # coverage of each requirement area
 
 
 class SpecCheck(_Model):
@@ -238,6 +258,13 @@ class RequirementsReview(_Model):
     """What SpecForge had to assume, and what the requirements leave open (same model call)."""
     assumptions: list[str] = []
     gaps: list[str] = []
+    checklist: list[RequirementCheck] = []
+
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for c in self.checklist:
+            out[c.status] = out.get(c.status, 0) + 1
+        return out
 
 
 class QualityEvidence(_Model):

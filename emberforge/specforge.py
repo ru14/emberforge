@@ -12,7 +12,7 @@ import yaml
 from pydantic import ValidationError
 
 from .gateway import Gateway
-from .schemas import Requirements, SpecBundle, SpecCheck
+from .schemas import RequirementCheck, Requirements, SpecBundle, SpecCheck, complete_checklist
 from .validation.contract_validator import check_criteria, check_document
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -28,7 +28,7 @@ def load_requirements(path: Path) -> Requirements:
     return Requirements(text=text, source=str(path))
 
 
-SIBLING_KEYS = ("criteria", "assumptions", "gaps")
+SIBLING_KEYS = ("criteria", "assumptions", "gaps", "requirements_check")
 CRITERIA_OUTPUT_TOKENS = 16000
 
 
@@ -93,6 +93,17 @@ def _parse_document(answer: object):
 def _parse_criteria(doc: dict):
     def parse(answer: object):
         _, extras = _split_answer({"openapi": {}, **answer} if isinstance(answer, dict) else answer)
+        # The checklist must never block a build: drop malformed entries ("not assessed" later).
+        if isinstance(extras.get("requirements_check"), list):
+            kept = []
+            for item in extras["requirements_check"]:
+                try:
+                    kept.append(RequirementCheck.model_validate(item))
+                except ValidationError:
+                    pass
+            extras["requirements_check"] = kept
+        elif "requirements_check" in extras:
+            extras["requirements_check"] = []
         try:
             bundle = SpecBundle.model_validate({"openapi": doc, **extras})
         except ValidationError as exc:
@@ -142,4 +153,5 @@ def save_spec(bundle: SpecBundle, check: SpecCheck, run_dir: Path) -> None:
         json.dumps([c.model_dump() for c in bundle.criteria], indent=2))
     (run_dir / "spec-check.json").write_text(check.model_dump_json(indent=2))
     (run_dir / "requirements-review.json").write_text(json.dumps(
-        {"assumptions": bundle.assumptions, "gaps": bundle.gaps}, indent=2))
+        {"assumptions": bundle.assumptions, "gaps": bundle.gaps,
+         "checklist": [c.model_dump() for c in complete_checklist(bundle.requirements_check)]}, indent=2))

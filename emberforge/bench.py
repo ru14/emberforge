@@ -26,7 +26,7 @@ from .config import Settings
 from .exceptions import EmberForgeError, ScenariosTampered
 from .gateway import Gateway
 from .orchestrator import run_loop
-from .schemas import RequirementsReview
+from .schemas import complete_checklist, RequirementsReview
 from .specforge import generate_spec, load_requirements, save_spec
 from .store import Store
 from .testforge.scenariogen import generate_scenarios, load_locked, lock_scenarios, verify_locks
@@ -96,7 +96,8 @@ def _approach(shared: dict, name: str, rounds: int, strategy: str, *, store: Sto
                       locked_spec=bundle.openapi, sandbox=sandbox, max_rounds=rounds,
                       max_examples=max_examples, log=lambda m: None, locks_ok=locks_ok,
                       criteria=[c.id for c in bundle.criteria],
-                      requirements_review=RequirementsReview(assumptions=bundle.assumptions, gaps=bundle.gaps),
+                      requirements_review=RequirementsReview(assumptions=bundle.assumptions, gaps=bundle.gaps,
+                                                              checklist=complete_checklist(bundle.requirements_check)),
                       repair_strategy=strategy, spec_bundle=bundle)
     q = report.quality
     result = {

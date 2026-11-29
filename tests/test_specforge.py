@@ -340,3 +340,31 @@ def test_204_with_a_body_is_caught():
                           "401": {"description": "x"}, "404": {"description": "x"}, "422": {"description": "x"}}}
     check = check_spec(bundle(spec=broken(body_on_204)))
     assert any("204 response declares a body" in p for p in check.problems)
+
+
+def test_requirements_checklist_comes_with_the_criteria(make_settings, tmp_path):
+    from emberforge.schemas import REQUIREMENT_AREAS, complete_checklist
+    check = [{"area": "data", "status": "specified", "evidence": "a title of 1 to 100 characters"},
+             {"area": "limits", "status": "partly", "evidence": "no maximum list size"},
+             {"area": "edge cases", "status": "mostly", "evidence": "bad status: dropped, not fatal"},
+             "not even an object"]
+    crit = json.dumps({"criteria": GOOD_CRITERIA, "requirements_check": check})
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [json.dumps(GOOD_SPEC), crit])
+    bundle, _ = generate_spec(gw, run_id="r", requirements=REQS)
+    assert len(sent) == 2  # malformed checklist entries never cause a retry
+    full = complete_checklist(bundle.requirements_check)
+    assert [c.area for c in full] == list(REQUIREMENT_AREAS)
+    status = {c.area: c.status for c in full}
+    assert status["data"] == "specified" and status["limits"] == "partly"
+    assert status["edge cases"] == "not assessed" and status["permissions"] == "not assessed"
+    save_spec(bundle, check_spec(bundle), tmp_path)
+    saved = json.loads((tmp_path / "requirements-review.json").read_text())
+    assert len(saved["checklist"]) == 9
+
+
+def test_prompts_ask_for_the_checklist_and_204_rule():
+    crit = (ROOT / "emberforge" / "prompts" / "criteria.md").read_text()
+    for area in ("data", "endpoints", "success responses", "errors", "authentication", "permissions",
+                 "limits", "business rules", "edge cases"):
+        assert area in crit
+    assert "A 204 response has no body" in (ROOT / "emberforge" / "prompts" / "spec.md").read_text()

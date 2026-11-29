@@ -10,7 +10,11 @@ Return JSON only, with exactly these three keys:
     ...
   ],
   "assumptions": ["<a decision made that the requirements did not>", ...],
-  "gaps": ["<something the requirements leave open that a person should decide>", ...]
+  "gaps": ["<something the requirements leave open that a person should decide>", ...],
+  "requirements_check": [
+    {"area": "data", "status": "specified", "evidence": "<short quote from the requirements>"},
+    ...
+  ]
 }
 
 Rules for "criteria":
@@ -35,3 +39,11 @@ Rules for "assumptions" and "gaps":
 - An assumption is a decision built into the contract that the requirements did not make; a
   gap is something left out because it needs a person's decision. Use empty lists if there
   is nothing to say.
+
+Rules for "requirements_check":
+- One entry for each of these areas, in this order: data, endpoints, success responses, errors,
+  authentication, permissions, limits, business rules, edge cases.
+- "status" is "specified" (the requirements state it clearly), "partly" (some of it is stated),
+  "missing" (it is not stated, so the contract had to assume it) or "not applicable".
+- "evidence" is a short quote from the requirements that shows it, or for "partly" and
+  "missing" a few words on what is absent. Judge the requirements as written, not the contract.

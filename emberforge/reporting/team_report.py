@@ -42,6 +42,7 @@ class BuildRow:
     coverage_gaps: int | None
     mutation: float | None
     guesses: int | None      # assumptions + open questions from SpecForge
+    specified: str | None    # requirements checklist: "6/9 (2 partly)"
     criteria: int | None
     cost: float
     seconds: float | None
@@ -95,9 +96,18 @@ def collect(store: Store, *, include_benchmark: bool = False) -> list[BuildRow]:
             coverage_gaps=len(tests["gaps"]) if tests else None,
             mutation=mscore,
             guesses=(len(reqs["assumptions"]) + len(reqs["gaps"])) if reqs else None,
+            specified=_specified(reqs),
             criteria=len(json.loads(criteria.read_text())) if criteria.exists() else None,
             cost=r["cost"]["cost_usd"], seconds=r.get("seconds")))
     return rows
+
+
+def _specified(reqs: dict | None) -> str | None:
+    items = (reqs or {}).get("checklist") or []
+    if not items:
+        return None
+    n = lambda status: sum(i["status"] == status for i in items)  # noqa: E731
+    return f"{n('specified')}/{len(items)}" + (f" ({n('partly')} partly)" if n("partly") else "")
 
 
 def _rank(values: list[float]) -> list[float]:
@@ -174,7 +184,7 @@ def render(rows: list[BuildRow], *, title: str = "EmberForge team report") -> st
               "<table><tr><th>Project</th><th>Builds</th><th>Verified</th><th>Latest</th>"
               "<th>First draft (mean)</th><th>Repairs (mean)</th><th>Rollbacks</th>"
               "<th>Serious security</th><th>Worst complexity</th><th>Coverage gaps</th><th>Mutation score</th>"
-              "<th>Requirement guesses</th><th>Cost</th></tr>"]
+              "<th>Areas specified</th><th>Requirement guesses</th><th>Cost</th></tr>"]
     for name, rs in sorted(projects.items()):
         latest = max(rs, key=lambda r: r.when)
         parts.append(
@@ -184,7 +194,7 @@ def render(rows: list[BuildRow], *, title: str = "EmberForge team report") -> st
             f"<td>{sum(r.rollbacks or 0 for r in rs)}</td><td>{_fmt(latest.serious_security)}</td>"
             f"<td>{_fmt(latest.complexity)}</td><td>{_fmt(latest.coverage_gaps)}</td>"
             f"<td>{_fmt(next((r.mutation for r in sorted(rs, key=lambda r: -r.when) if r.mutation is not None), None), 'pct')}</td>"
-            f"<td>{_fmt(latest.guesses)}</td><td>${sum(r.cost for r in rs):.4f}</td></tr>")
+            f"<td>{_fmt(latest.specified)}</td><td>{_fmt(latest.guesses)}</td><td>${sum(r.cost for r in rs):.4f}</td></tr>")
     parts.append('</table><p class="note">Latest-build columns describe the most recent build of each project. '
                  "Requirement guesses = assumptions SpecForge had to make + questions the requirements left open.</p>")
 
@@ -192,11 +202,11 @@ def render(rows: list[BuildRow], *, title: str = "EmberForge team report") -> st
     parts += ["<h2>Requirements clarity and outcomes</h2>",
               "<p>Each build's requirement guesses next to what followed. Fewer guesses means the "
               "requirements said more; more guesses means Muse Ember had to decide more on its own.</p>",
-              "<table><tr><th>Build</th><th>Project</th><th>Criteria</th><th>Requirement guesses</th>"
+              "<table><tr><th>Build</th><th>Project</th><th>Criteria</th><th>Areas specified</th><th>Requirement guesses</th>"
               "<th>First draft</th><th>Repairs</th><th>Worst complexity</th><th>Status</th><th>Cost</th></tr>"]
     for r in sorted(clear, key=lambda r: r.guesses):
         parts.append(f"<tr><td><a href=\"runs/{h(r.run_id)}/report.html\"><code>{h(r.run_id)}</code></a></td>"
-                     f"<td>{h(r.project)}</td><td>{_fmt(r.criteria)}</td><td>{r.guesses}</td>"
+                     f"<td>{h(r.project)}</td><td>{_fmt(r.criteria)}</td><td>{_fmt(r.specified)}</td><td>{r.guesses}</td>"
                      f"<td>{_fmt(r.first_pass, 'pct')}</td><td>{_fmt(r.repairs)}</td><td>{_fmt(r.complexity)}</td>"
                      f"<td>{h(r.status)}</td><td>${r.cost:.4f}</td></tr>")
     parts.append("</table>")
