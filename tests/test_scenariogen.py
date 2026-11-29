@@ -197,3 +197,51 @@ def test_prompt_matches_the_checks():
         assert tag in prompt
     for needle in ["test-token-alice", "test-token-bob", "test-token-invalid", "json_each_subset", "save"]:
         assert needle in prompt
+
+
+def test_hides_thirty_percent_exactly():
+    out = sg.balanced_split([Scenario.model_validate(sc(f"case {i}")) for i in range(60)])
+    assert sum(s.hidden for s in out) == 18
+
+
+def test_every_criterion_keeps_a_visible_scenario():
+    """Hidden tests are held-out variants: RepairForge must see every behaviour it is judged on."""
+    scenarios = [Scenario.model_validate(sc(f"ac{c} case {i}", criteria=[f"AC-{c}"]))
+                 for c in range(1, 21) for i in range(1 + c % 3)]  # 1, 2 or 3 scenarios per criterion
+    out = sg.balanced_split(scenarios)
+    for c in range(1, 21):
+        group = [s for s in out if f"AC-{c}" in s.criteria]
+        assert any(not s.hidden for s in group), f"AC-{c} has no visible scenario"
+        if len(group) == 1:
+            assert not group[0].hidden
+    assert any(s.hidden for s in out)
+
+
+def test_multi_criteria_scenarios_respect_every_criterion():
+    only = Scenario.model_validate(sc("only one for AC-2", criteria=["AC-1", "AC-2"]))
+    others = [Scenario.model_validate(sc(f"AC-1 case {i}", criteria=["AC-1"])) for i in range(5)]
+    out = {s.name: s.hidden for s in sg.balanced_split([only, *others])}
+    assert out["only one for AC-2"] is False
+
+
+def test_miscounted_expected_values_are_caught():
+    """Found by a real run: the model sent a 100-character title but expected 104 back."""
+    sent, wrong = "b" * 100, "b" * 104
+    bad = sc("echo", steps=[{"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": sent},
+                             "expect": {"status": 201, "json_subset": {"title": wrong}}}])
+    problems = problems_for([*GOOD, bad])
+    assert any("sends 'title' of length 100 but expects it back with length 104" in p for p in problems)
+    fine = sc("echo ok", steps=[{"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": sent},
+                                 "expect": {"status": 201, "json_subset": {"title": sent}}}])
+    assert problems_for([*GOOD, fine]) == []
+
+
+def test_impossible_malformed_json_tests_are_caught():
+    """Found by a real run: 'post invalid json, expect 400' can never pass, and a repair chased it."""
+    bad = sc("post invalid json", tags=["validation"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": "not json", "expect": {"status": 400}}])
+    problems = problems_for([*GOOD, bad])
+    assert any("cannot produce a malformed-JSON 400" in p for p in problems)
+    ok = sc("unknown id is 404", tags=["error-handling"], steps=[
+        {"method": "GET", "path": "/todos/5", "headers": ALICE, "expect": {"status": [400, 404]}}])
+    assert problems_for([*GOOD, ok]) == []  # no body sent: a 400 is possible

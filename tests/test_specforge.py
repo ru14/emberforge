@@ -27,8 +27,8 @@ GOOD_SPEC = {
                 "operationId": "create_todo", "summary": "Create a todo",
                 "security": [{"BearerAuth": []}],
                 "requestBody": {"content": {"application/json": {"schema": TODO_SCHEMA}}},
-                "responses": {"201": {"description": "Created"}, "401": {"description": "No token"},
-                              "422": {"description": "Invalid"}},
+                "responses": {"201": {"description": "Created"}, "400": {"description": "Bad JSON"},
+                              "401": {"description": "No token"}, "422": {"description": "Invalid"}},
             },
         },
         "/todos/{todo_id}": {
@@ -85,7 +85,9 @@ def test_real_fastapi_spec_passes():
     (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("201"), "no 2xx"),
     (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("401"), "401"),
     (lambda s: s["paths"]["/todos/{todo_id}"]["get"]["responses"].pop("404"), "404"),
-    (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("422"), "neither a 400 nor a 422"),
+    (lambda s: [s["paths"]["/todos"]["post"]["responses"].pop(c) for c in ("400", "422")],
+     "neither a 400 nor a 422"),
+    (lambda s: s["paths"]["/todos"]["post"]["responses"].pop("400"), "does not declare a 400"),
     (lambda s: s["components"].pop("securitySchemes"), "not defined"),
 ])
 def test_spec_problems_are_caught(mutate, expected):
@@ -198,3 +200,60 @@ def test_prompt_matches_the_validator():
     prompt = (ROOT / "emberforge" / "prompts" / "spec.md").read_text()
     for needle in ["3.1.0", "401", "404", "422", "BearerAuth", "AC-1", "METHOD /path"]:
         assert needle in prompt
+
+
+def test_validator_library_crash_is_a_warning_not_a_crash(monkeypatch):
+    """Found by a real run: the library raised PointerToNowhere on a valid-looking spec."""
+    import emberforge.validation.contract_validator as cv
+
+    class Boom:
+        def __init__(self, spec):
+            pass
+
+        def iter_errors(self):
+            raise KeyError("components")
+            yield  # pragma: no cover
+    monkeypatch.setattr(cv, "OpenAPIV31SpecValidator", Boom)
+    check = check_spec(bundle())
+    assert check.ok, check.problems  # our own checks still pass on the good spec
+    assert any("validator library failed" in w for w in check.warnings)
+    bad = check_spec(bundle(spec=broken(lambda s: s["paths"]["/todos"]["post"]["responses"].pop("401"))))
+    assert any("401" in p for p in bad.problems)  # and still catch real problems
+
+
+def test_dangling_references_are_caught():
+    """Found by real runs: the model left out `components` while paths still referred to it."""
+    def ref_missing(s):
+        s["paths"]["/todos"]["post"]["responses"]["201"]["content"] = {
+            "application/json": {"schema": {"$ref": "#/components/schemas/Todo"}}}
+    check = check_spec(bundle(spec=broken(ref_missing)))
+    assert check.problems == ["/paths/~1todos/post/responses/201/content/application~1json/schema: "
+                              "refers to #/components/schemas/Todo, which is not defined"] or \
+        any("refers to #/components/schemas/Todo, which is not defined" in p for p in check.problems)
+
+    def ref_present(s):
+        ref_missing(s)
+        s["components"]["schemas"] = {"Todo": TODO_SCHEMA}
+    assert check_spec(bundle(spec=broken(ref_present))).ok
+
+
+def test_prompt_asks_for_components_before_paths():
+    prompt = (ROOT / "emberforge" / "prompts" / "spec.md").read_text()
+    assert '"openapi", "info", "components", "paths"' in prompt
+
+
+def test_string_detail_on_422_is_caught():
+    """Found by a real run: the spec declared 422 detail as a string; FastAPI returns a list."""
+    def string_422(s):
+        s["components"]["schemas"] = {"Error": {"type": "object", "properties": {"detail": {"type": "string"}}}}
+        s["paths"]["/todos"]["post"]["responses"]["422"]["content"] = {
+            "application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+    check = check_spec(bundle(spec=broken(string_422)))
+    assert any("422 response declares 'detail' as a string" in p for p in check.problems)
+
+    def list_422(s):
+        s["components"]["schemas"] = {"HTTPValidationError": {"type": "object", "properties": {
+            "detail": {"type": "array", "items": {"type": "object"}}}}}
+        s["paths"]["/todos"]["post"]["responses"]["422"]["content"] = {
+            "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+    assert check_spec(bundle(spec=broken(list_422))).ok

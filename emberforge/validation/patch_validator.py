@@ -3,6 +3,8 @@
 These rules are enforced here, not trusted to the model:
   * only `.py` files inside the app folder may be written;
   * no test files, no Dockerfile, no requirements, no paths outside the app folder;
+  * the new code passes the same static checks as CodeForge's first draft
+    (validation/code_validator.py), and main.py must still create `app`;
   * every change is returned as a unified diff for the report.
 """
 from __future__ import annotations
@@ -12,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from ..exceptions import PatchRejected
 from ..schemas import PatchFile
+from .code_validator import check_code
 
 
 def check_path(app_dir: Path, rel: str) -> Path:
@@ -35,6 +38,10 @@ def apply_patch(app_dir: Path, files: list[PatchFile]) -> str:
     if not files:
         raise PatchRejected("patch changes no files")
     targets = [(check_path(app_dir, f.path), f) for f in files]
+    problems = [p for f in files
+                for p in check_code(f.content, filename=f.path, require_app=(f.path == "main.py"))]
+    if problems:
+        raise PatchRejected("the patched code fails the code checks:\n" + "\n".join(problems[:10]))
     diff: list[str] = []
     for target, f in targets:
         old = target.read_text() if target.exists() else ""

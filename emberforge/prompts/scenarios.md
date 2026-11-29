@@ -46,6 +46,9 @@ Rules:
   other scenarios could change: use json_each_subset (for example every listed item belongs
   to alice), not json_length, on lists.
 - Prefer exact status codes. Use a list only where the contract genuinely allows several.
+- "json" is always sent as valid JSON, so a scenario cannot send a malformed body. Do not write
+  scenarios that expect 400 for malformed JSON; separate spec tests cover that. Test invalid
+  values (wrong types, missing fields, out-of-range values) and expect 422.
 - For limits, test both sides of the boundary (for example a 100-character title is
   accepted and a 101-character one is rejected with 422).
 - Cover: success paths, a missing token and an invalid token on protected endpoints, one user

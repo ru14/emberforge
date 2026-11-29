@@ -10,7 +10,8 @@ from pydantic import BaseModel, Field
 # Fixed test tokens. Not secrets: they exist only inside this sample app.
 TOKENS = {"test-token-alice": "alice", "test-token-bob": "bob"}
 
-ERRORS = {401: {"description": "Missing or invalid token"},
+ERRORS = {400: {"description": "Body is not valid JSON"},
+          401: {"description": "Missing or invalid token"},
           403: {"description": "Not your todo"},
           404: {"description": "Todo not found"}}
 

@@ -41,6 +41,11 @@ class Store:
         self.runs_dir.mkdir(exist_ok=True)
         self.db = sqlite3.connect(self.home / "emberforge.db")
         self.db.executescript(SCHEMA)
+        for column in ("cached_tokens", "reasoning_tokens"):  # added after the first release
+            try:
+                self.db.execute(f"ALTER TABLE model_calls ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass  # already there
 
     # runs -----------------------------------------------------------------
     def new_run(self) -> tuple[str, Path]:
@@ -77,11 +82,13 @@ class Store:
 
     # model-call ledger ----------------------------------------------------
     def record_call(self, run_id: str | None, stage: str, input_tokens: int,
-                    output_tokens: int, cost_usd: float) -> None:
+                    output_tokens: int, cost_usd: float, cached_tokens: int = 0,
+                    reasoning_tokens: int = 0) -> None:
         self.db.execute(
-            "INSERT INTO model_calls (run_id, stage, created_at, input_tokens, output_tokens, cost_usd)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (run_id, stage, time.time(), input_tokens, output_tokens, cost_usd),
+            "INSERT INTO model_calls (run_id, stage, created_at, input_tokens, output_tokens, cost_usd,"
+            " cached_tokens, reasoning_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, stage, time.time(), input_tokens, output_tokens, cost_usd,
+             cached_tokens, reasoning_tokens),
         )
         self.db.commit()
 

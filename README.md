@@ -18,6 +18,8 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
 | `emberforge/testforge/scenariogen.py` | Writes scenarios from the contract before any code exists, splits them visible/hidden, and locks them |
+| `emberforge/codeforge.py` | Locked spec to `main.py`; the Dockerfile and package list come from a fixed template, never the model |
+| `emberforge/validation/code_validator.py` | Static checks on all model-written code (first draft and every repair) before it runs: allowed imports only, no file/process/network access or dynamic code |
 | `emberforge/repairforge.py` | Asks the model for a fix and applies it |
 | `emberforge/validation/patch_validator.py` | Decides what a fix may touch: `.py` app files only, never tests or infrastructure |
 | `emberforge/reporting/report_generator.py` | Writes `report.json` and `report.md` for each run |
@@ -25,9 +27,10 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/exceptions.py` | Every error the pipeline raises on purpose |
 | `emberforge/gateway.py` | The only path to the model; budget guard and cost ledger |
 | `emberforge/sandbox.py` | Docker sandbox (default) or local process (trusted code only) |
+| `emberforge/cleanup.py` | Finds and removes Docker resources left by runs that died mid-way |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-CodeForge (spec to code) is not built yet, and SpecForge and the scenario generator are not yet wired into a full run.
+SpecForge, the scenario generator and CodeForge each run as their own command; the single `build` command that chains them is next.
 
 ## Two kinds of tests
 
@@ -41,7 +44,7 @@ A run is `verified` only when both visible and hidden tests pass.
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv -e .
-cp .env.example .env   # then fill in the Muse Ember settings
+cp .env.example .env   # then add your Meta Model API key
 .venv/bin/python -m emberforge test examples/todo_api
 ```
 
@@ -61,6 +64,12 @@ This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run fold
 
 The generator sees only the spec and criteria, never code. Its output is checked (every criterion covered, every step on a real endpoint, variables saved before use), split so each test category appears in both the visible and hidden sets, written read-only as `scenarios.visible.json` and `scenarios.hidden.json`, and fingerprinted in the run store. Hidden validation refuses to run if either file has changed.
 
+Then write the app for that run (one model call, plus one retry if the code fails the checks):
+
+```bash
+.venv/bin/python -m emberforge code <run id>
+```
+
 Check spending at any time:
 
 ```bash
@@ -77,7 +86,7 @@ your Mac 127.0.0.1:<random port>  ->  relay container  ->  private network  ->  
 
 - **App container:** attached only to a private Docker network created with `--internal`, so it cannot reach the internet, this Mac or your local network. It also runs with a read-only file system, no Linux privileges, a non-root user, and memory, CPU and process limits.
 - **Relay container:** a fixed 40-line forwarder (`emberforge/templates/relay/relay.py`) that passes traffic from 127.0.0.1 to the app's port and nothing else. It is our code, never the model's, and is locked down the same way.
-- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start.
+- **Clean-up:** both containers, the network and the image are removed after every round, including when the app fails to start. If EmberForge itself is killed mid-run (Ctrl-C, a crash, a reboot), run `emberforge cleanup` (add `--dry-run` to only list): every resource is labelled with the process that created it, and only those whose process has died are removed.
 
 `docker build` still downloads packages while building the image. At that point only the fixed Dockerfile and package list are used; model-written code is copied in but not run.
 
@@ -95,7 +104,11 @@ Do not use local mode for model-generated code.
 
 Every model call goes through `Gateway`, which refuses a call if its worst case (prompt plus maximum output) could take total spending past `EMBERFORGE_BUDGET_USD`, and logs actual token use to SQLite. If prices are not set in `.env`, it assumes high prices so the cap is never overrun.
 
-The Muse Ember endpoint is assumed to be OpenAI-compatible (`POST {EMBER_API_BASE}/chat/completions`). If the hackathon API differs, change `Gateway._post`.
+EmberForge calls Muse Ember (`muse-ember-1.0`) through the Meta Model API's OpenAI-compatible Chat Completions endpoint, `https://api.meta.ai/v1/chat/completions`. The guard prices cached input tokens at the cached rate, and bills a request over 200K input tokens at the long-context rate for all its tokens, as Meta does. Rate limits and server errors are retried with backoff, and failed calls are not counted as spending. Reasoning effort defaults to `low` (the API's own default is `max`, and reasoning tokens are billed as output). Check the key and settings with one tiny call:
+
+```bash
+.venv/bin/python -m emberforge ping
+```
 
 ## Tests
 

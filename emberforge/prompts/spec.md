@@ -12,6 +12,8 @@ Return JSON only, with exactly these two keys:
 }
 
 Rules for "openapi":
+- Write its keys in this order: "openapi", "info", "components", "paths". Define every schema
+  and the security scheme in "components" first; "paths" may only refer to what is defined.
 - "openapi": "3.1.0", and "info" with "title" and "version".
 - Every operation has an "operationId", a "summary", and a 2xx response with a JSON schema.
 - Use "components.schemas" for request and response bodies, and reference them with "$ref".
@@ -24,7 +26,11 @@ Rules for "openapi":
   - 401 on every protected operation;
   - 403 where a user may be refused access to another user's data;
   - 404 on every operation with a path parameter;
-  - 422 on every operation that takes a body, query or path parameter.
+  - 422 on every operation that takes a body, query or path parameter;
+  - 400 on every operation with a request body (returned when the body is not valid JSON).
+- Error bodies: 400, 401, 403 and 404 return {"detail": "<message string>"}. 422 returns
+  FastAPI's validation format, where "detail" is an array of objects with "loc" (array),
+  "msg" (string) and "type" (string). Use separate schemas for the two shapes.
 - Do not invent features the requirements do not ask for.
 
 Rules for "criteria":
@@ -36,3 +42,6 @@ Rules for "criteria":
   as in the OpenAPI document (for example "GET /todos/{todo_id}").
 - Cover success paths, authentication, permissions, validation limits, not-found cases and
   any business rules in the requirements.
+- Do not write criteria about bodies that are not valid JSON. The 400 response is declared in
+  the spec for completeness, but it is framework behaviour checked by separate spec tests, and
+  the acceptance tests can only send valid JSON.
