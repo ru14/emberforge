@@ -26,7 +26,7 @@ BANNED_NAMES = {"__builtins__", "__loader__", "__spec__"}
 BANNED_ATTRIBUTES = {"__subclasses__", "__globals__", "__code__", "__builtins__", "__bases__",
                      "__mro__", "__getattribute__", "__closure__", "__import__", "f_globals", "f_back",
                      "f_locals", "gi_frame", "tb_frame"}
-TEST_TOKENS = ("test-token-alice", "test-token-bob")
+TOKEN_PREFIX = "test-token-"  # generated apps accept test-token-<name> as user <name>
 ATTRIBUTE_CALLS = {"getattr", "setattr", "delattr"}
 
 
@@ -92,8 +92,7 @@ def check_code(source: str, *, filename: str = "main.py", require_app: bool = Tr
 
     if require_app and not _creates_app(tree):
         problems.append(f"{filename}: must create the app at module level as `app = FastAPI(...)`")
-    if require_test_tokens:
-        for token in TEST_TOKENS:
-            if token not in source:
-                problems.append(f"{filename}: must accept the fixed test token {token!r}")
+    if require_test_tokens and TOKEN_PREFIX not in source:
+        problems.append(f"{filename}: must accept test tokens of the form \"test-token-<name>\" "
+                        "(the user is <name>)")
     return problems

@@ -30,10 +30,17 @@ Step fields:
   (these fields must appear with these values), "json_each_subset" (every item of a JSON list
   must match), "json_length" (exact number of items).
 
-Test users (the implementation is required to accept exactly these):
-- alice: "Authorization": "Bearer test-token-alice"
-- bob:   "Authorization": "Bearer test-token-bob"
-- an invalid token: "Bearer test-token-invalid"
+Test users. The implementation accepts any token "Bearer test-token-<name>" (<name>: lowercase
+letters, digits and hyphens) and treats <name> as the user. All scenarios share one server, so:
+- Give every scenario its own users, named after the scenario, for example
+  "Authorization": "Bearer test-token-s12-a" and "Bearer test-token-s12-b". Then loans, orders,
+  totals, limits or quotas left by other scenarios can never affect it.
+- Only when the requirements give named users fixed roles (for example "alice is an admin,
+  bob is a member"), use exactly those names in scenarios that test the roles.
+- An invalid token: "Bearer not-a-test-token". A missing token: no Authorization header.
+- Anything shared between users (a calendar, rooms, stock, a catalogue) must also be kept apart:
+  each scenario uses values no other scenario uses, such as its own dates (for example a
+  different day or month per scenario, far from the others), its own names, SKUs or categories.
 
 Rules:
 - Every acceptance criterion is checked by at least one scenario, and every scenario names

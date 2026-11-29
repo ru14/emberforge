@@ -195,7 +195,8 @@ def test_prompt_matches_the_checks():
     prompt = (sg.PROMPTS / "scenarios.md").read_text()
     for tag in sg.TAGS:
         assert tag in prompt
-    for needle in ["test-token-alice", "test-token-bob", "test-token-invalid", "json_each_subset", "save"]:
+    for needle in ["test-token-<name>", "test-token-s12-a", "not-a-test-token", "its own users",
+                   "own dates", "json_each_subset", "save"]:
         assert needle in prompt
 
 
