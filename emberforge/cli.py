@@ -61,6 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
 
+    sg = sub.add_parser("suggest-tests", help="write the tests a build run is missing, and check they catch its surviving mutants")
+    sg.add_argument("run_id", help="a build run (run `emberforge mutate` on it first to include surviving mutants)")
+    sg.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    sg.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+
     co2 = sub.add_parser("coach", help="before building: what the requirements are missing, and what to add")
     co2.add_argument("requirements", type=Path, help="the requirements file to review")
 
@@ -125,6 +130,21 @@ def main(argv: list[str] | None = None) -> int:
         from .serve import serve
         serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
               log=lambda m: print(m, flush=True))
+        return 0
+    if args.cmd == "suggest-tests":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .fixit import docker_runner, suggest
+        from .gateway import Gateway
+        store = Store(settings.home)
+        run_dir = store.runs_dir / args.run_id
+        try:
+            md = suggest(Gateway(settings, store), run_dir, docker_runner(run_dir, args.sandbox),
+                         log=lambda m: print(m, flush=True))
+        except EmberForgeError as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        print(md.read_text())
         return 0
     if args.cmd == "coach":
         from . import coach
