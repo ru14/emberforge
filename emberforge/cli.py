@@ -61,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
 
+    co2 = sub.add_parser("coach", help="before building: what the requirements are missing, and what to add")
+    co2.add_argument("requirements", type=Path, help="the requirements file to review")
+
     ck = sub.add_parser("check", help="test an API your team already wrote, from its requirements (no Postman)")
     ck.add_argument("app", type=Path, help="the app folder (main.py exposing `app`; Dockerfile optional)")
     ck.add_argument("requirements", type=Path, help="requirements file for that app")
@@ -122,6 +125,18 @@ def main(argv: list[str] | None = None) -> int:
         from .serve import serve
         serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
               log=lambda m: print(m, flush=True))
+        return 0
+    if args.cmd == "coach":
+        from . import coach
+        from .gateway import Gateway
+        try:
+            result = coach.coach(Gateway(settings, Store(settings.home)), args.requirements)
+        except EmberForgeError as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        report, improved = coach.write(result, args.requirements)
+        print(report.read_text())
+        print(f"Wrote {report} and {improved}")
         return 0
     if args.cmd == "check":
         if args.sandbox == "local" and not args.unsafe_local:
