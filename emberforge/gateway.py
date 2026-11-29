@@ -15,6 +15,7 @@ import httpx
 from .config import LONG_CONTEXT_MULTIPLIER, LONG_CONTEXT_TOKENS, Settings
 from .exceptions import BudgetExceeded, ContractViolation, ModelNotConfigured
 from .store import Store
+from . import trace
 
 T = TypeVar("T")
 # A parser turns the model's JSON into a value, or lists what is wrong with it.
@@ -96,8 +97,16 @@ class Gateway:
         tout = int(usage.get("completion_tokens") or estimate_tokens(content))
         cached = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
         reasoning = int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
-        self.store.record_call(run_id, stage, tin, tout, self.guard.cost(tin, tout, cached),
+        cost = self.guard.cost(tin, tout, cached)
+        self.store.record_call(run_id, stage, tin, tout, cost,
                                cached_tokens=cached, reasoning_tokens=reasoning)
+        trace.record(self.store, run_id, {
+            "stage": stage, "model": self.settings.model, "response_id": data.get("id"),
+            "reasoning_effort": self.settings.reasoning_effort or None, "max_tokens": max_tokens,
+            "input_tokens": tin, "cached_tokens": cached, "output_tokens": tout,
+            "reasoning_tokens": reasoning, "cost_usd": round(cost, 8),
+            "system": system, "user": user, "response": content,
+        })
         return content
 
     def chat_json(self, **kwargs) -> dict:

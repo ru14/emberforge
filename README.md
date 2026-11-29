@@ -15,6 +15,8 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/specforge.py` | Requirements to OpenAPI spec and numbered acceptance criteria (one model call, one retry) |
 | `emberforge/validation/contract_validator.py` | Checks a spec without the model (valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints), and checks the running app against the locked spec every round |
 | `emberforge/prompts/` | Model instructions, one file per stage |
+| `emberforge/build.py` | `emberforge build`: requirements to verified API in one run |
+| `emberforge/trace.py` | Prompt and token trace of every billed call, and its export |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/regression.py` | Compares rounds test by test; a repair that breaks anything that passed is rolled back from a snapshot |
 | `emberforge/validation/quality_gate.py` | The only place a run's status is decided, with the reasons in plain sentences |
@@ -32,7 +34,6 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/cleanup.py` | Finds and removes Docker resources left by runs that died mid-way |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-SpecForge, the scenario generator and CodeForge each run as their own command; the single `build` command that chains them is next.
 
 ## Two kinds of tests
 
@@ -51,8 +52,14 @@ The **quality gate** decides the status: `verified` needs every visible test (sp
 uv venv --python 3.11 .venv
 uv pip install --python .venv -e .
 cp .env.example .env   # then add your Meta Model API key
-.venv/bin/python -m emberforge test examples/todo_api
+.venv/bin/python -m emberforge build examples/requirements/todo.md
 ```
+
+`build` takes plain-English requirements to a verified API in one run: SpecForge writes the contract, the scenario generator writes and locks the tests, CodeForge writes the app, and the test loop runs it in the Docker sandbox, repairs it (rolling back any repair that breaks something), runs the hidden tests, and lets the quality gate decide. The reported code is copied to the run's `final/` folder, and `report.md` shows every round, the reasons for the status and the cost of each stage.
+
+A real run on `examples/requirements/todo.md` (Muse Ember, Docker): 30 acceptance criteria, 42 visible and 18 hidden scenarios, first draft 6/53 visible tests passing, 53/53 after two repairs with nothing broken, 18/18 hidden, verified in 87 seconds for $0.0115.
+
+The stages can also be run one at a time (`spec`, `scenarios`, `code`), and `test` runs the loop on a hand-written project such as `examples/todo_api`.
 
 The sample in `examples/todo_api` has two deliberate bugs, so the first run fails. Without model settings, the run stops before repairing and still writes a report to `.emberforge/runs/<run id>/report.md`.
 
@@ -75,6 +82,14 @@ Then write the app for that run (one model call, plus one retry if the code fail
 ```bash
 .venv/bin/python -m emberforge code <run id>
 ```
+
+Export every model call, with full prompts and responses, for the hackathon's required usage trace:
+
+```bash
+.venv/bin/python -m emberforge trace --out trace-export
+```
+
+This writes `trace.jsonl` (one line per call) and `trace-summary.md` (calls, tokens, cached and reasoning tokens and cost per stage). Add `--no-content` to leave out the prompts. Traces live under the git-ignored `.emberforge/`.
 
 Check spending at any time:
 

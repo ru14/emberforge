@@ -96,6 +96,16 @@ class Store:
         (total,) = self.db.execute("SELECT COALESCE(SUM(cost_usd), 0) FROM model_calls").fetchone()
         return float(total)
 
+    def stage_costs(self, run_id: str) -> dict[str, float]:
+        """Cost per stage for a run, with retry numbers folded in (spec-1 and spec-2 -> spec)."""
+        out: dict[str, float] = {}
+        for stage, cost in self.db.execute(
+                "SELECT stage, cost_usd FROM model_calls WHERE run_id = ? ORDER BY id", (run_id,)):
+            base, _, n = stage.rpartition("-")
+            key = base if n.isdigit() and base else stage
+            out[key] = round(out.get(key, 0.0) + cost, 6)
+        return out
+
     def run_cost(self, run_id: str) -> dict:
         calls, tin, tout, cost = self.db.execute(
             "SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),"

@@ -164,6 +164,7 @@ class RepairOutcome(_Model):
 # Runs and reports ------------------------------------------------------------------
 
 RunStatus = Literal["verified", "visible-only", "failing"]
+BuildStage = Literal["spec", "scenarios", "code", "test"]
 
 
 class RoundRecord(_Model):
@@ -192,11 +193,14 @@ class Report(_Model):
     visible: Tally
     hidden: Tally
     cost: CallCost
+    cost_by_stage: dict[str, float] = {}
     budget_remaining_usd: float
     notes: list[str] = []
     reasons: list[str] = []      # why the quality gate chose this status
     best_round: int = 0          # the round whose code and results the run reports
     contract_checked: bool = False
+    failed_stage: BuildStage | None = None  # set when a build stopped before testing finished
+    final_app: str = ""                     # folder holding the reported (best) code
     failing_tests: list[TestResult] = []
 
     @computed_field

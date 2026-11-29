@@ -24,6 +24,11 @@ def render_markdown(r: Report) -> str:
     ]
     if r.reasons:
         lines += ["## Why this status", *[f"- {x}" for x in r.reasons], ""]
+    if r.cost_by_stage:
+        lines += ["## Model cost by stage", "", "| Stage | Cost |", "|---|---|",
+                  *[f"| {k} | ${v:.4f} |" for k, v in r.cost_by_stage.items()], ""]
+    if r.final_app:
+        lines += [f"Final code: `{r.final_app}`", ""]
     if len(r.rounds) > 1:
         lines += ["## Rounds", "", "| Round | Visible passed | Fixed | Broke | Kept |", "|---|---|---|---|---|"]
         for rd in r.rounds:

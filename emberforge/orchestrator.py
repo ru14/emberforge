@@ -74,22 +74,35 @@ def _test_round(*, sandbox: str, app_dir: Path, run_dir: Path, round_no: int, vi
 
 def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
                 max_examples: int = 25, settings: Settings | None = None,
-                log: Log = print, locks_ok: Callable[[], bool] | None = None) -> Report:
-    """locks_ok: called just before hidden validation; pass one when the scenarios are locked."""
+                log: Log = print) -> Report:
+    """`emberforge test`: run the loop on a hand-written project folder."""
     settings = settings or Settings.from_env()
     store = Store(settings.home)
-    gateway = Gateway(settings, store)
     project = Path(project).resolve()
     run_id, run_dir = store.new_run()
-    started = time.time()
     log(f"Run {run_id} -> {run_dir}")
-
     app_dir = run_dir / "app"
     shutil.copytree(project / "app", app_dir, ignore=shutil.ignore_patterns("__pycache__"))
     data = sc.load(project / "scenarios.json")
     requirements = (project / "requirements.md").read_text() if (project / "requirements.md").exists() else ""
     locked_spec = yaml.safe_load((project / "spec.yaml").read_text()) if (project / "spec.yaml").exists() else None
     visible, hidden = sc.split(data.scenarios)
+    return run_loop(store=store, gateway=Gateway(settings, store), run_id=run_id, run_dir=run_dir,
+                    app_dir=app_dir, visible=visible, hidden=hidden, auth=data.auth,
+                    requirements=requirements, locked_spec=locked_spec, sandbox=sandbox,
+                    max_rounds=max_rounds, max_examples=max_examples, log=log)
+
+
+def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_dir: Path,
+             visible: list, hidden: list, auth, requirements: str, locked_spec: dict | None,
+             sandbox: str, max_rounds: int, max_examples: int, log: Log,
+             locks_ok: Callable[[], bool] | None = None, started: float | None = None) -> Report:
+    """Test, repair with rollback, hidden validation, quality gate, report.
+
+    locks_ok: called just before hidden validation when the scenarios are locked.
+    """
+    started = started or time.time()
+    data = ScenarioFile(auth=auth, scenarios=visible)
     (run_dir / "split.json").write_text(json.dumps(
         {"visible": [s.name for s in visible], "hidden": [s.name for s in hidden]}, indent=2))
     log(f"Scenarios: {len(visible)} visible, {len(hidden)} hidden"
@@ -173,6 +186,8 @@ def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
         visible=best.tally(),
         hidden=hidden_results.tally(),
         cost=CallCost(**store.run_cost(run_id)),
+        cost_by_stage=store.stage_costs(run_id),
+        final_app=str(app_dir),
         budget_remaining_usd=round(gateway.guard.remaining(), 4),
         notes=notes,
         reasons=gate.reasons,
