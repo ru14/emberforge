@@ -1,7 +1,7 @@
 # EmberForge: demo speech (about 2:55)
 
 Read at a calm pace; pause at each line break. [Brackets] are filled from the build you show.
-Benchmark figures are real (bench/results/2026-11-28/results.md).
+Benchmark and scale figures are real (bench/results/2026-11-28/results.md, scale/results/2026-11-29/results.md).
 
 ---
 
@@ -58,10 +58,10 @@ Now I can show my team exactly what to write down before we start.
 **[2:25 · Does it work?]**
 *(Show the benchmark summary table.)*
 
-We tested ten real-world APIs, from todo lists to hotel bookings.
-Same starting code, same locked tests.
+We tested ten real-world APIs. Same starting code, same locked tests.
 Generating once: 1 of 10 verified. Regenerating the whole file: 2 of 10.
 EmberForge's targeted repair: 6 of 10, at about four cents per verified API.
+Then forty businesses in one go: 32 verified in 23 minutes, three cents each.
 
 **[2:45 · Close]**
 *(Show the closing slide.)*

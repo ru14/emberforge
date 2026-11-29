@@ -1,0 +1,11 @@
+{
+  "started": "2026-11-29 07:35 PST",
+  "model": "muse-ember-1.0",
+  "apis": 40,
+  "workers": 3,
+  "repair_rounds": 3,
+  "max_cost_usd": 1.5,
+  "sandbox": "docker",
+  "wall_seconds": 1389.4,
+  "not_started": 0
+}

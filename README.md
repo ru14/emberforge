@@ -44,8 +44,22 @@ deterministic code: the model proposes, EmberForge verifies. See
 | Full regeneration on failure | 2 / 10 | 100% | $0.111 |
 | **EmberForge targeted repair** | **6 / 10** | **100%** | **$0.040** |
 
-**Scale run:** see [scale/results/2026-11-28/results.md](scale/results/2026-11-28/results.md)
-for 40 APIs built in one go (requirements written by Muse Ember for 40 business domains).
+**Scale run: 40 business domains in one go**
+([scale/results/2026-11-29/results.md](scale/results/2026-11-29/results.md)). Muse Ember wrote the
+requirements for 40 domains (bakery orders, car rental, vaccination queues, ...), then each one
+went through the full pipeline, three builds at a time:
+
+| Measure | Value |
+|---|---|
+| Verified | **32 of 40** (2 more visible-only, 3 failing tests, 3 stopped before code) |
+| Total cost | $0.95, **$0.030 per verified API** |
+| Time | 23 minutes; median 91 s per API |
+| Tests | median first draft 16% passing; mean hidden-test pass rate 99% |
+| Repairs / rollbacks | 39 / 2 |
+
+The three that stopped before any code did so because the test writer's answer failed the checks
+twice (a path missing its action, `/slots/x` for `/slots/x/cancel`, and an answer cut off): EmberForge
+refuses to lock tests it cannot trust rather than build against them.
 
 **Single builds:**
 
@@ -56,6 +70,7 @@ for 40 APIs built in one go (requirements written by Muse Ember for 40 business 
 | Library API from a whiteboard image | 45/45 visible, 16/16 hidden on the first draft, $0.011 |
 | Library requirements from a spoken voice note | every rule transcribed, "four oh four" as 404 |
 | `check` on a hand-written app with 2 planted bugs | found both, plus a third real one, in 55 s for $0.007 |
+| `check` on a real app from another hackathon (Emergency Dispatch Copilot, FastAPI) | 58/67 visible, 19/22 hidden for $0.009; found undocumented 400/404/409 responses and `false` accepted as an incident id, and showed its README never lists the valid fact field names |
 | Mutation testing, inventory API | the tests caught 9 of 12 planted bugs; `suggest-tests` wrote tests that catch the 2 real misses |
 
 ## Quick start
@@ -138,7 +153,7 @@ need work, not to rank people.
 ## Development
 
 ```bash
-.venv/bin/python -m pytest -q     # about 300 tests; Docker tests skip without Docker
+.venv/bin/python -m pytest -q     # about 320 tests; Docker tests skip without Docker
 ```
 
 Built during the Meta Muse Ember Hackathon (Nov 23 – Dec 2, 2026); the git history shows every
