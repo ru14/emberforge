@@ -34,8 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--max-rounds", type=int, default=3)
     t.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
 
-    rd = sub.add_parser("read", help="read the requirements in an image or PDF and print them as Markdown")
-    rd.add_argument("file", type=Path, help="a .png, .jpg, .webp, .gif or .pdf")
+    rd = sub.add_parser("read", help="read the requirements in an image, PDF or audio file and print them as Markdown")
+    rd.add_argument("file", type=Path, help="a .png, .jpg, .webp, .gif, .pdf, .wav or .mp3")
 
     sp = sub.add_parser("spec", help="turn a requirements file into an OpenAPI spec and acceptance criteria")
     sp.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")

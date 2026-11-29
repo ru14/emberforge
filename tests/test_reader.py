@@ -124,3 +124,23 @@ def test_build_stops_cleanly_when_nothing_is_readable(tmp_path, monkeypatch):
                  budget_usd=10, home=tmp_path / "home")
     report = build(tmp_path / "cat.png", settings=s, sandbox="local", log=lambda m: None)
     assert report.status == "failing" and report.failed_stage == "read"
+
+
+def test_audio_is_sent_as_input_audio(tmp_path, make_settings):
+    """Audio uses Chat Completions' documented input_audio part: base64 data plus a format."""
+    (tmp_path / "note.wav").write_bytes(b"RIFF....WAVEfmt fake audio")
+    att = reader.attachment(tmp_path / "note.wav")
+    assert att.is_audio and att.mime == "audio/wav"
+    assert att.part == {"type": "input_audio", "input_audio": {
+        "data": base64.b64encode(b"RIFF....WAVEfmt fake audio").decode(), "format": "wav"}}
+    assert reader.is_document(tmp_path / "x.mp3") and not reader.is_document(tmp_path / "x.mp4")
+    gw, sent, _ = recording_gateway(make_settings, tmp_path, "# Library API\n\n- Members add books with a title.")
+    reader.read_requirements(gw, run_id=None, path=tmp_path / "note.wav")
+    content = sent[0]["messages"][1]["content"]
+    assert content[1]["type"] == "input_audio" and "audio recording" in content[0]["text"]
+
+
+def test_video_is_not_accepted_yet(tmp_path):
+    (tmp_path / "meeting.mp4").write_bytes(b"x")
+    with pytest.raises(ValueError, match="not an image, PDF or audio file"):
+        reader.attachment(tmp_path / "meeting.mp4")
