@@ -17,7 +17,7 @@ from .validation.contract_validator import check_spec
 
 PROMPTS = Path(__file__).parent / "prompts"
 MAX_ATTEMPTS = 2
-MAX_OUTPUT_TOKENS = 8000
+MAX_OUTPUT_TOKENS = 16000  # reasoning counts towards this; one 8000 attempt was cut off
 
 
 def load_requirements(path: Path) -> Requirements:

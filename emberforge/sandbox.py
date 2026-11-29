@@ -137,8 +137,8 @@ class DockerSandbox:
         return self.base_url
 
     def logs(self) -> str:
-        r = subprocess.run(["docker", "logs", "--tail", "200", self.name], capture_output=True, text=True)
-        return (r.stdout + r.stderr)[-8000:]
+        r = subprocess.run(["docker", "logs", "--tail", "5000", self.name], capture_output=True, text=True)
+        return (r.stdout + r.stderr)[-400_000:]
 
     def stop(self) -> None:
         """Remove both containers, the private network and the image; retry until gone."""
@@ -190,7 +190,7 @@ class LocalSandbox:
         return self.base_url
 
     def logs(self) -> str:
-        return self._log.read_text()[-8000:] if self._log.exists() else ""
+        return self._log.read_text()[-400_000:] if self._log.exists() else ""
 
     def stop(self) -> None:
         if self.proc and self.proc.poll() is None:

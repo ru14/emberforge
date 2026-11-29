@@ -60,6 +60,7 @@ def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
 
     rounds: list[RoundRecord] = []
     notes: list[str] = []
+    server_log = ""
     results = SuiteResult(suite="none")
     for round_no in range(max_rounds + 1):
         box = make_sandbox(sandbox, app_dir)
@@ -72,6 +73,8 @@ def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
             results = run_suite(name=f"visible-{round_no}", base_url=base, scenarios=visible,
                                 out_dir=run_dir / "results", include_schema=True,
                                 auth=data.auth, max_examples=max_examples)
+            server_log = box.logs()
+            (run_dir / "results" / f"visible-{round_no}-server.log").write_text(server_log)
         finally:
             box.stop()
         log(f"Round {round_no}: visible {results.passed}/{results.total} passed")
@@ -80,7 +83,8 @@ def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
             break
         try:
             fix = repairforge.repair(gateway, run_id=run_id, app_dir=app_dir,
-                                     requirements=requirements, results=results, round_no=round_no + 1)
+                                     requirements=requirements, results=results, round_no=round_no + 1,
+                                     server_log=server_log)
         except (ModelNotConfigured, BudgetExceeded, PatchRejected) as exc:
             notes.append(f"Repair stopped before round {round_no + 1}: {exc}")
             log(notes[-1])

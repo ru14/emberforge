@@ -28,7 +28,6 @@ def fixed_source() -> str:
         '    if todo_id not in todos:  # BUG 2: no ownership check\n'
         '        raise HTTPException(404, "Todo not found")\n',
         '    owned(todo_id, user)\n')
-    src = src.replace('ERRORS = {401:', 'ERRORS = {400: {"description": "Malformed body"},\n          401:')
     assert "BUG" not in src.split('"""', 2)[2], "sample changed; update this test"
     return src
 

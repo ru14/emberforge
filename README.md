@@ -18,6 +18,8 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
 | `emberforge/testforge/scenariogen.py` | Writes scenarios from the contract before any code exists, splits them visible/hidden, and locks them |
+| `emberforge/codeforge.py` | Locked spec to `main.py`; the Dockerfile and package list come from a fixed template, never the model |
+| `emberforge/validation/code_validator.py` | Static checks on all model-written code (first draft and every repair) before it runs: allowed imports only, no file/process/network access or dynamic code |
 | `emberforge/repairforge.py` | Asks the model for a fix and applies it |
 | `emberforge/validation/patch_validator.py` | Decides what a fix may touch: `.py` app files only, never tests or infrastructure |
 | `emberforge/reporting/report_generator.py` | Writes `report.json` and `report.md` for each run |
@@ -28,7 +30,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/cleanup.py` | Finds and removes Docker resources left by runs that died mid-way |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
-CodeForge (spec to code) is not built yet, and SpecForge and the scenario generator are not yet wired into a full run.
+SpecForge, the scenario generator and CodeForge each run as their own command; the single `build` command that chains them is next.
 
 ## Two kinds of tests
 
@@ -61,6 +63,12 @@ This writes `spec.yaml`, `criteria.json` and `spec-check.json` to a new run fold
 ```
 
 The generator sees only the spec and criteria, never code. Its output is checked (every criterion covered, every step on a real endpoint, variables saved before use), split so each test category appears in both the visible and hidden sets, written read-only as `scenarios.visible.json` and `scenarios.hidden.json`, and fingerprinted in the run store. Hidden validation refuses to run if either file has changed.
+
+Then write the app for that run (one model call, plus one retry if the code fails the checks):
+
+```bash
+.venv/bin/python -m emberforge code <run id>
+```
 
 Check spending at any time:
 

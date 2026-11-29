@@ -106,3 +106,26 @@ def test_clean_message_drops_tracebacks():
     cleaned = clean_message(raw)
     assert "Schemathesis found 1 distinct failure" in cleaned and "curl -X GET" in cleaned
     assert "File \"x.py\"" not in cleaned and "more noise" not in cleaned
+
+
+def test_clean_message_keeps_nested_schemathesis_detail():
+    """Found by a real run: nested groups lost everything but 'Hypothesis found 2 failures'."""
+    raw = ("ExceptionGroup: Hypothesis found 2 distinct failures in explicit examples. (2 sub-exceptions)\n"
+           "+-+---------------- 1 ----------------\n"
+           "    | schemathesis.core.failures.FailureGroup: Schemathesis found 1 distinct failure\n"
+           "    | - ST103 Undocumented status code\n"
+           "    |     Received: 400\n"
+           "    |     Documented: 201, 401, 422\n"
+           "    | curl -X POST http://api/todos\n")
+    cleaned = clean_message(raw)
+    for needle in ("ST103 Undocumented status code", "Received: 400", "Documented: 201, 401, 422", "curl -X POST"):
+        assert needle in cleaned
+
+
+def test_saved_values_keep_their_type():
+    """Found by a real run: a saved integer id was filled in as the string "12", so the test
+    demanded a string id and a repair changed the API to match."""
+    assert sc._fill("{id}", {"id": 12}) == 12
+    assert sc._fill({"id": "{id}", "path": "/todos/{id}"}, {"id": 12}) == {"id": 12, "path": "/todos/12"}
+    assert sc._fill("{missing}", {"id": 12}) == "{missing}"
+    assert sc._fill(["{flag}"], {"flag": True}) == [True]

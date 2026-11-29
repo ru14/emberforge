@@ -116,7 +116,11 @@ def split(scenarios: list[Scenario]) -> tuple[list[Scenario], list[Scenario]]:
 
 
 def _fill(value: Any, saved: dict) -> Any:
+    """Replace {name} with saved values. A value that is exactly "{name}" takes the saved
+    value with its own type (12 stays the integer 12); inside a longer string it is text."""
     if isinstance(value, str):
+        if value.startswith("{") and value.endswith("}") and value[1:-1] in saved:
+            return saved[value[1:-1]]
         for key, val in saved.items():
             value = value.replace("{" + key + "}", str(val))
         return value

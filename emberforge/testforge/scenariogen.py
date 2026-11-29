@@ -81,6 +81,21 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle) -> list[str]:
             for var in sorted(used - saved):
                 # A literal like {todo_id} copied from the spec is a mistake: it must be saved first.
                 problems.append(f"{s.name!r} step {i}: uses {{{var}}} before any step saves it")
+            statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
+            if step.sends_body and 400 in statuses:
+                problems.append(
+                    f"{s.name!r} step {i}: expects 400, but scenario bodies are always sent as valid "
+                    "JSON, so they cannot produce a malformed-JSON 400; the spec tests cover that. "
+                    "Test invalid values (expect 422) instead")
+            if isinstance(step.body, dict) and isinstance(step.expect.json_subset, dict):
+                for key, sent in step.body.items():
+                    want = step.expect.json_subset.get(key)
+                    if (isinstance(sent, str) and isinstance(want, str) and sent != want
+                            and set(sent) == set(want)):
+                        problems.append(
+                            f"{s.name!r} step {i}: sends {key!r} of length {len(sent)} but expects "
+                            f"it back with length {len(want)}; the expected value must equal the "
+                            "value sent")
             saved |= set(step.save)
 
     for c in sorted(criteria - covered, key=lambda x: int(x.split("-")[1])):

@@ -1,4 +1,4 @@
-"""Command line: `emberforge spec`, `scenarios`, `test`, `budget` and `cleanup`."""
+"""Command line: `emberforge spec`, `scenarios`, `code`, `test`, `ping`, `budget` and `cleanup`."""
 from __future__ import annotations
 
 import argparse
@@ -28,6 +28,9 @@ def main(argv: list[str] | None = None) -> int:
     sc = sub.add_parser("scenarios", help="write and lock acceptance scenarios for a spec run")
     sc.add_argument("run_id", help="a run made by `emberforge spec` (its folder holds spec.yaml)")
 
+    co = sub.add_parser("code", help="write the app for a spec run with CodeForge")
+    co.add_argument("run_id", help="a run made by `emberforge spec` (its folder holds spec.yaml)")
+
     sub.add_parser("budget", help="show spending against the budget")
 
     sub.add_parser("ping", help="make one tiny model call to check the key and settings (costs ~$0.0001)")
@@ -50,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
         return _spec(args.requirements, settings)
     if args.cmd == "scenarios":
         return _scenarios(args.run_id, settings)
+    if args.cmd == "code":
+        return _code(args.run_id, settings)
 
     if args.sandbox == "local" and not args.unsafe_local:
         p.error("--sandbox local runs code without isolation; add --unsafe-local for code you trust")
@@ -158,6 +163,42 @@ def _spec(requirements: Path, settings: Settings) -> int:
     for w in check.warnings:
         print(f"  warning: {w}")
     print(f"Cost: ${cost['cost_usd']:.4f} over {cost['calls']} call(s)")
+    return 0
+
+
+def _load_spec_run(store: Store, run_id: str):
+    import json
+
+    import yaml
+
+    from .schemas import SpecBundle
+
+    run_dir = store.runs_dir / run_id
+    if not (run_dir / "spec.yaml").exists():
+        return run_dir, None
+    return run_dir, SpecBundle(openapi=yaml.safe_load((run_dir / "spec.yaml").read_text()),
+                               criteria=json.loads((run_dir / "criteria.json").read_text()))
+
+
+def _code(run_id: str, settings: Settings) -> int:
+    from .codeforge import generate_code, write_app
+    from .gateway import Gateway
+
+    store = Store(settings.home)
+    run_dir, bundle = _load_spec_run(store, run_id)
+    if bundle is None:
+        print(f"No spec.yaml in {run_dir}; run `emberforge spec` first.", file=sys.stderr)
+        return 2
+    before = store.run_cost(run_id)["cost_usd"]
+    try:
+        code = generate_code(Gateway(settings, store), run_id=run_id, bundle=bundle)
+    except EmberForgeError as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    app_dir = write_app(run_dir, code)
+    lines = code.main_py.count("\n") + 1
+    print(f"App: {lines} lines -> {app_dir / 'main.py'}")
+    print(f"Cost: ${store.run_cost(run_id)['cost_usd'] - before:.4f}")
     return 0
 
 

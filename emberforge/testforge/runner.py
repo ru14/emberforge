@@ -28,7 +28,7 @@ def clean_message(raw: str) -> str:
              for ln in raw.splitlines()]
     keep, inside = [], False
     for ln in lines:
-        if ln.startswith(("Schemathesis found", "Hypothesis found")):
+        if "Schemathesis found" in ln or "Hypothesis found" in ln:
             inside = True
         if inside or ln.startswith(("AssertionError", "step ")):
             if not ln.startswith(("File ", "Traceback", "Exception Group Traceback", "raise ", "^")):
