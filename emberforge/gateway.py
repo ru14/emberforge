@@ -115,8 +115,21 @@ class Gateway:
             text = text.strip("`").split("\n", 1)[1].rsplit("```", 1)[0]
         return json.loads(text)
 
+    def chat_yaml(self, **kwargs) -> Any:
+        """Ask for YAML (plain text mode, no JSON output mode) and parse it."""
+        import yaml
+        text = self.chat(json_mode=False, **kwargs).strip()
+        if text.startswith("```"):
+            text = text.split("\n", 1)[1] if "\n" in text else ""
+            text = text.rsplit("```", 1)[0]
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"not valid YAML: {str(exc).splitlines()[0]}") from None
+
     def ask_checked(self, *, run_id: str | None, stage: str, label: str, system: str, user: str,
-                    parse: Parser, max_attempts: int = 2, max_tokens: int = 4096) -> T:
+                    parse: Parser, max_attempts: int = 2, max_tokens: int = 4096,
+                    answer_format: str = "json") -> T:
         """Ask for JSON, check it with `parse`, and retry with the problems listed.
 
         Makes at most `max_attempts` calls, then raises ContractViolation. Budget and
@@ -126,12 +139,13 @@ class Gateway:
         for attempt in range(1, max_attempts + 1):
             prompt = user if attempt == 1 else (
                 f"{user}\n\nYour previous answer was rejected. Fix every problem below and return "
-                "the complete corrected JSON:\n" + "\n".join(f"- {p}" for p in problems))
+                f"the complete corrected {answer_format.upper()}:\n" + "\n".join(f"- {p}" for p in problems))
+            ask = self.chat_yaml if answer_format == "yaml" else self.chat_json
             try:
-                answer = self.chat_json(run_id=run_id, stage=f"{stage}-{attempt}", system=system,
-                                        user=prompt, max_tokens=max_tokens)
+                answer = ask(run_id=run_id, stage=f"{stage}-{attempt}", system=system,
+                             user=prompt, max_tokens=max_tokens)
             except ValueError as exc:  # includes json.JSONDecodeError
-                value, problems = None, [f"the answer is not valid JSON: {exc}"]
+                value, problems = None, [f"the answer is not valid {answer_format.upper()}: {exc}"]
             else:
                 value, problems = parse(answer)
             if value is not None and not problems:

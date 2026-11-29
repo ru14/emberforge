@@ -66,3 +66,31 @@ def write_app(run_dir: Path, code: CodeAnswer) -> Path:
     (app_dir / "main.py").write_text(code.main_py)
     (Path(run_dir) / "code-notes.md").write_text(code.notes.strip() + "\n")
     return app_dir
+
+
+def regenerate(gateway: Gateway, *, run_id: str, app_dir: Path, bundle: SpecBundle, results,
+               round_no: int, server_log: str = "", rejected: str = ""):
+    """Benchmark baseline "full regeneration": write main.py again from the contract.
+
+    It is told which tests failed and what the server logged, but never sees its previous code,
+    unlike RepairForge's targeted repair. The new file passes the same checks as any repair.
+    """
+    from .repairforge import _failures, server_errors
+    from .schemas import PatchFile, RepairOutcome
+    from .validation.patch_validator import apply_patch
+
+    errors = server_errors(server_log)
+    user = ("OpenAPI spec:\n" + json.dumps(bundle.openapi, indent=1) + "\n\nAcceptance criteria:\n"
+            + "\n".join(f"- {c.id}: {c.text}" for c in bundle.criteria)
+            + "\n\nA previous implementation of this contract failed these tests "
+            f"({results.failed} of {results.total}):\n{_failures(results)}\n\n"
+            + (f"Errors in its server log:\n{errors}\n\n" if errors else "")
+            + (f"{rejected}\n\n" if rejected else "")
+            + "Write the complete main.py again from the contract so that these tests pass.")
+    code = gateway.ask_checked(run_id=run_id, stage=f"regenerate.{round_no}", label="CodeForge (regenerate)",
+                               system=(PROMPTS / "code.md").read_text(), user=user,
+                               parse=_parse(needs_auth(bundle.openapi)), max_attempts=1,
+                               max_tokens=MAX_OUTPUT_TOKENS)
+    diff = apply_patch(app_dir, [PatchFile(path="main.py", content=code.main_py)])
+    return RepairOutcome(round=round_no, explanation=code.notes or "Regenerated main.py from the contract.",
+                         diff=diff)

@@ -115,7 +115,16 @@ def _resolved_detail_schema(spec: dict, response: Any) -> Any:
 
 
 def check_spec(bundle: SpecBundle) -> SpecCheck:
-    spec = bundle.openapi
+    """The whole contract: the OpenAPI document, then the criteria against it."""
+    doc = check_document(bundle.openapi)
+    if not doc.ok:
+        return doc
+    crit = check_criteria(bundle.openapi, bundle.criteria)
+    return SpecCheck(problems=crit.problems, warnings=doc.warnings + crit.warnings)
+
+
+def check_document(spec: dict) -> SpecCheck:
+    """The OpenAPI document on its own: structure, error responses, security, references."""
     dangling = sorted(set(_dangling_refs(spec, spec)))
     if dangling:  # also stops the validator library crashing on unresolvable references
         return SpecCheck(problems=dangling[:10] + (
@@ -158,10 +167,19 @@ def check_spec(bundle: SpecBundle) -> SpecCheck:
             problems.append(f"{name}: has a request body but does not declare a 400 response "
                             "(returned for a body that is not valid JSON)")
 
-    known = {f"{m} {p}" for m, p, _ in ops}
+    return SpecCheck(problems=problems, warnings=warnings)
+
+
+def check_criteria(spec: dict, criteria: list) -> SpecCheck:
+    """Acceptance criteria against a document that has already passed check_document."""
+    problems: list[str] = []
+    warnings: list[str] = []
+    if not criteria:
+        return SpecCheck(problems=["there are no acceptance criteria"])
+    known = {f"{m} {p}" for m, p, _ in operations(spec)}
     seen_ids: set[str] = set()
     covered: set[str] = set()
-    for c in bundle.criteria:
+    for c in criteria:
         if c.id in seen_ids:
             problems.append(f"{c.id}: duplicate criterion id")
         seen_ids.add(c.id)

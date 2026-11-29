@@ -103,6 +103,7 @@ class Store:
                 "SELECT stage, cost_usd FROM model_calls WHERE run_id = ? ORDER BY id", (run_id,)):
             base, _, n = stage.rpartition("-")
             key = base if n.isdigit() and base else stage
+            key = key.split(".", 1)[0]  # scenarios.2 (a batch) -> scenarios
             out[key] = round(out.get(key, 0.0) + cost, 6)
         return out
 
