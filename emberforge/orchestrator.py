@@ -22,13 +22,13 @@ import yaml
 
 from . import repairforge
 from .config import Settings
-from .exceptions import BudgetExceeded, ModelNotConfigured, PatchRejected, SandboxError
+from .exceptions import BudgetExceeded, ContractViolation, ModelNotConfigured, PatchRejected, SandboxError
 from .gateway import Gateway
 from .reporting.report_generator import write_report
 from .sandbox import DockerSandbox, LocalSandbox
 from .quality import code_quality, test_quality
 from .schemas import (CallCost, QualityEvidence, Report, RequirementsReview, RoundRecord,
-                      ScenarioFile, SuiteResult)
+                      ScenarioFile, SpecBundle, SuiteResult)
 from .store import Store
 from .testforge import discover, regression, scenarios as sc
 from .testforge.runner import run_suite
@@ -116,11 +116,16 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
              sandbox: str, max_rounds: int, max_examples: int, log: Log,
              locks_ok: Callable[[], bool] | None = None, started: float | None = None,
              criteria: list[str] | None = None,
-             requirements_review: RequirementsReview | None = None) -> Report:
+             requirements_review: RequirementsReview | None = None,
+             repair_strategy: str = "targeted", spec_bundle: SpecBundle | None = None) -> Report:
     """Test, repair with rollback, hidden validation, quality gate, report.
 
     locks_ok: called just before hidden validation when the scenarios are locked.
+    repair_strategy: "targeted" (RepairForge edits the code) or "regenerate" (CodeForge rewrites
+    main.py from the contract; needs spec_bundle). Used by the benchmark to compare the two.
     """
+    if repair_strategy == "regenerate" and spec_bundle is None:
+        raise ValueError("repair_strategy='regenerate' needs spec_bundle")
     started = started or time.time()
     data = ScenarioFile(auth=auth, scenarios=visible)
     (run_dir / "split.json").write_text(json.dumps(
@@ -168,10 +173,15 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
         if best.failed == 0 or round_no == max_rounds:
             break
         try:
-            fix = repairforge.repair(gateway, run_id=run_id, app_dir=app_dir, requirements=requirements,
-                                     results=best, round_no=round_no + 1, server_log=best_log,
-                                     rejected=rejected)
-        except (ModelNotConfigured, BudgetExceeded, PatchRejected) as exc:
+            if repair_strategy == "regenerate":
+                from .codeforge import regenerate
+                fix = regenerate(gateway, run_id=run_id, app_dir=app_dir, bundle=spec_bundle, results=best,
+                                 round_no=round_no + 1, server_log=best_log, rejected=rejected)
+            else:
+                fix = repairforge.repair(gateway, run_id=run_id, app_dir=app_dir, requirements=requirements,
+                                         results=best, round_no=round_no + 1, server_log=best_log,
+                                         rejected=rejected)
+        except (ModelNotConfigured, BudgetExceeded, PatchRejected, ContractViolation) as exc:
             notes.append(f"Repair stopped before round {round_no + 1}: {exc}")
             log(notes[-1])
             break

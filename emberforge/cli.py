@@ -42,6 +42,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("budget", help="show spending against the budget")
 
+    be = sub.add_parser("bench", help="compare one-shot, full regeneration and targeted repair across APIs")
+    be.add_argument("apis", nargs="*", help="requirement names in examples/requirements (default: all ten) or .md paths")
+    be.add_argument("--out", type=Path, default=None, help="results folder (default: bench/results/<timestamp>)")
+    be.add_argument("--rounds", type=int, default=3, help="repair rounds for the two repairing approaches")
+    be.add_argument("--max-examples", type=int, default=15, help="Schemathesis examples per endpoint")
+    be.add_argument("--max-cost", type=float, default=2.0, help="stop before the next API once this much is spent")
+
     tr = sub.add_parser("trace", help="export every model call as trace.jsonl plus a summary (for the submission)")
     tr.add_argument("--out", type=Path, default=Path("trace-export"), help="folder to write to")
     tr.add_argument("--no-content", action="store_true", help="leave out prompts and responses")
@@ -58,6 +65,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Spent ${spent:.4f} of ${settings.budget_usd:.2f}; ${settings.budget_usd - spent:.4f} left.")
         return 0
 
+    if args.cmd == "bench":
+        import time as _time
+
+        from .bench import DEFAULT_SET, run_bench
+        out = args.out or Path("bench") / "results" / _time.strftime("%Y%m%d-%H%M%S")
+        run_bench(args.apis or DEFAULT_SET, out_dir=out, settings=settings, rounds=args.rounds,
+                  max_examples=args.max_examples, max_cost=args.max_cost)
+        print((out / "results.md").read_text())
+        return 0
     if args.cmd == "trace":
         from . import trace
         jsonl, summary = trace.export(Store(settings.home), args.out, include_content=not args.no_content)
