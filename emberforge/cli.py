@@ -61,6 +61,14 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
 
+    sc = sub.add_parser("scale", help="write requirements for many domains and build them all; report verified count, cost, time")
+    sc.add_argument("--count", type=int, default=40, help="how many business domains (up to 40)")
+    sc.add_argument("--workers", type=int, default=3, help="builds at a time")
+    sc.add_argument("--max-cost", type=float, default=1.5, help="no new builds once this much is spent")
+    sc.add_argument("--max-examples", type=int, default=15)
+    sc.add_argument("--out", type=Path, default=None, help="results folder (default: scale/results/<timestamp>)")
+    sc.add_argument("--requirements-only", action="store_true", help="write the requirements files and stop")
+
     tm = sub.add_parser("team", help="write team-report.html: every build by project, with requirements clarity vs outcomes")
     tm.add_argument("--out", type=Path, help="where to write it (default: .emberforge/team-report.html)")
     tm.add_argument("--include-benchmark", action="store_true", help="also include benchmark runs")
@@ -103,6 +111,23 @@ def main(argv: list[str] | None = None) -> int:
         from .serve import serve
         serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
               log=lambda m: print(m, flush=True))
+        return 0
+    if args.cmd == "scale":
+        import time as _time
+
+        from .gateway import Gateway
+        from .scale import DOMAINS, run_scale, write_requirements
+        log = lambda m: print(m, flush=True)  # noqa: E731
+        print("Writing requirements...", flush=True)
+        paths = write_requirements(Gateway(settings, Store(settings.home)), DOMAINS[:args.count], log=log)
+        if args.requirements_only:
+            print(f"{len(paths)} requirements files ready.")
+            return 0
+        out = args.out or Path("scale") / "results" / _time.strftime("%Y%m%d-%H%M%S")
+        print(f"Building {len(paths)} APIs, {args.workers} at a time...", flush=True)
+        md = run_scale(paths, out_dir=out, settings=settings, workers=args.workers, max_cost=args.max_cost,
+                       max_examples=args.max_examples, log=log)
+        print(md.read_text())
         return 0
     if args.cmd == "team":
         from .reporting.team_report import collect, write

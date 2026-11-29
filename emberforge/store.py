@@ -39,7 +39,8 @@ class Store:
         self.home.mkdir(parents=True, exist_ok=True)
         self.runs_dir = self.home / "runs"
         self.runs_dir.mkdir(exist_ok=True)
-        self.db = sqlite3.connect(self.home / "emberforge.db")
+        # timeout: several builds (the scale run) may write to the store at the same time
+        self.db = sqlite3.connect(self.home / "emberforge.db", timeout=60, check_same_thread=False)
         self.db.executescript(SCHEMA)
         for column in ("cached_tokens", "reasoning_tokens"):  # added after the first release
             try:
