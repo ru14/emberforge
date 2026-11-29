@@ -162,6 +162,10 @@ def check_document(spec: dict) -> SpecCheck:
         if isinstance(detail, dict) and detail.get("type") == "string":
             problems.append(f"{name}: its 422 response declares 'detail' as a string, but FastAPI "
                             "returns validation errors as an array of objects (loc, msg, type)")
+        for code in ("204", "304"):
+            if _json_schema(spec, (op.get("responses") or {}).get(code)) is not None:
+                problems.append(f"{name}: its {code} response declares a body, but a {code} response "
+                                "never has one; remove the content or use 200")
         if "requestBody" in op and "400" not in codes:
             # FastAPI answers a body that is not valid JSON with 400 before validation runs.
             problems.append(f"{name}: has a request body but does not declare a 400 response "
@@ -285,7 +289,7 @@ def compare_operation(method: str, path: str, lop: dict, lspec: dict, vop: dict,
             if extra_required:
                 diffs.append(f"request body requires {extra_required}, which the spec makes optional")
 
-    if success and success[0] in vcodes:
+    if success and success[0] in vcodes and success[0] not in ("204", "304"):  # these never have a body
         lschema = _json_schema(lspec, (lop.get("responses") or {}).get(success[0]))
         vschema = _json_schema(vspec, (vop.get("responses") or {}).get(success[0]))
         if lschema is not None:

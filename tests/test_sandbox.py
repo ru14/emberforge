@@ -42,3 +42,34 @@ def test_local_sandbox_reports_a_broken_app(tmp_path):
     (app / "main.py").write_text("raise RuntimeError('boom')\n")
     with pytest.raises(SandboxError, match="boom"):
         LocalSandbox(app).start(timeout=10)
+
+
+def _error(running):
+    e = SandboxError("not healthy")
+    e.app_was_running = running
+    return e
+
+
+def test_unreachable_running_app_is_retried_once(monkeypatch):
+    """Found by the benchmark: an app that was up but unreachable through the relay."""
+    box, calls = DockerSandbox(Path(".")), []
+
+    def flaky(timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise _error(running=True)
+        return "http://127.0.0.1:1"
+    monkeypatch.setattr(box, "_start_once", flaky)
+    assert box.start() == "http://127.0.0.1:1" and len(calls) == 2
+
+
+def test_crashed_app_is_not_retried(monkeypatch):
+    box, calls = DockerSandbox(Path(".")), []
+    monkeypatch.setattr(box, "_start_once", lambda t: calls.append(t) or (_ for _ in ()).throw(_error(False)))
+    with pytest.raises(SandboxError):
+        box.start()
+    assert len(calls) == 1
+
+
+def test_relay_target_is_configurable():
+    assert DockerSandbox(Path(".")).relay_args("172.18.0.2")[-2] == "172.18.0.2"

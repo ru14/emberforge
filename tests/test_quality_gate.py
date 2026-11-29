@@ -113,3 +113,11 @@ def test_type_drift_is_caught():
 def test_contract_drift_is_caught(change, op, needle):
     failed = mutate(change)
     assert needle in failed.get(op, ""), failed
+
+
+def test_contract_does_not_compare_bodies_on_204():
+    locked = sample_spec()
+    locked["paths"]["/todos/{todo_id}"]["delete"]["responses"]["204"]["content"] = {
+        "application/json": {"schema": {"type": "object", "properties": {"id": {"type": "integer"}}}}}
+    failed = {r.id: r.message for r in check_running(locked, sample_spec()) if r.outcome != "passed"}
+    assert "DELETE /todos/{todo_id}" not in failed, failed

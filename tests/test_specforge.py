@@ -328,3 +328,15 @@ def test_invalid_yaml_is_retried(make_settings, tmp_path):
                                    ["paths: [unclosed", json.dumps(GOOD_SPEC), json.dumps({"criteria": GOOD_CRITERIA})])
     generate_spec(gw, run_id="r", requirements=REQS)
     assert "not valid YAML" in sent[1] and len(sent) == 3
+
+
+def test_204_with_a_body_is_caught():
+    """Found by the benchmark: a spec declared a JSON body for DELETE's 204 No Content."""
+    def body_on_204(s):
+        s["paths"]["/todos/{todo_id}"]["delete"] = {
+            "operationId": "del", "summary": "d", "security": [{"BearerAuth": []}],
+            "parameters": [{"name": "todo_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "responses": {"204": {"description": "gone", "content": {"application/json": {"schema": {"type": "object"}}}},
+                          "401": {"description": "x"}, "404": {"description": "x"}, "422": {"description": "x"}}}
+    check = check_spec(bundle(spec=broken(body_on_204)))
+    assert any("204 response declares a body" in p for p in check.problems)
