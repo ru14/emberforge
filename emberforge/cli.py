@@ -16,7 +16,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build", help="requirements -> spec -> locked tests -> code -> tested, repaired, verified API")
-    b.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
+    b.add_argument("requirements", type=Path,
+                   help="plain-English requirements: Markdown, or an image or PDF Muse Ember reads first")
     b.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     b.add_argument("--unsafe-local", action="store_true",
                    help="required with --sandbox local: runs model-written code without isolation")
@@ -30,6 +31,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="required with --sandbox local: runs the app on this machine without isolation")
     t.add_argument("--max-rounds", type=int, default=3)
     t.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
+
+    rd = sub.add_parser("read", help="read the requirements in an image or PDF and print them as Markdown")
+    rd.add_argument("file", type=Path, help="a .png, .jpg, .webp, .gif or .pdf")
 
     sp = sub.add_parser("spec", help="turn a requirements file into an OpenAPI spec and acceptance criteria")
     sp.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
@@ -85,6 +89,17 @@ def main(argv: list[str] | None = None) -> int:
         return _ping(settings)
     if args.cmd == "cleanup":
         return _cleanup(args.dry_run)
+    if args.cmd == "read":
+        from .gateway import Gateway
+        from .reader import read_requirements
+        store = Store(settings.home)
+        try:
+            reqs = read_requirements(Gateway(settings, store), run_id=None, path=args.file)
+        except (EmberForgeError, ValueError) as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        print(reqs.text)
+        return 0
     if args.cmd == "spec":
         return _spec(args.requirements, settings)
     if args.cmd == "scenarios":

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from .codeforge import generate_code, write_app
+from .reader import is_document, read_requirements
 from .config import Settings
 from .exceptions import EmberForgeError, ScenariosTampered
 from .gateway import Gateway
@@ -53,14 +54,22 @@ def build(requirements_path: Path, *, settings: Settings | None = None, sandbox:
     settings = settings or Settings.from_env()
     store = Store(settings.home)
     gateway = Gateway(settings, store)
-    requirements = load_requirements(requirements_path)
+    source = Path(requirements_path)
+    from_document = is_document(source)
+    requirements = None if from_document else load_requirements(source)
     run_id, run_dir = store.new_run()
     started = time.time()
     log(f"Build {run_id} -> {run_dir}")
-    (run_dir / "requirements.md").write_text(requirements.text + "\n")
 
-    stage = "spec"
+    stage = "read" if from_document else "spec"
     try:
+        if from_document:  # a photo, screenshot or PDF: Muse Ember reads it first
+            shutil.copy2(source, run_dir / f"requirements-source{source.suffix.lower()}")
+            requirements = read_requirements(gateway, run_id=run_id, path=source)
+            log(f"Read {len(requirements.text):,} characters of requirements from {source.name}")
+            stage = "spec"
+        (run_dir / "requirements.md").write_text(requirements.text + "\n")
+
         bundle, check = generate_spec(gateway, run_id=run_id, requirements=requirements)
         save_spec(bundle, check, run_dir)
         log(f"Spec: {len(list(operations(bundle.openapi)))} endpoints, {len(bundle.criteria)} acceptance criteria"

@@ -71,15 +71,21 @@ class Gateway:
         self._sleep = sleep
 
     def chat(self, *, run_id: str | None, stage: str, system: str, user: str,
-             max_tokens: int = 2048, json_mode: bool = False) -> str:
+             max_tokens: int = 2048, json_mode: bool = False, attachments: list | None = None) -> str:
+        """attachments: objects with .part (a Chat Completions content part), .tokens_estimate and
+        .label, e.g. reader.Attachment for images and PDFs. Their bytes never go into the trace."""
         if not self.settings.model_configured:
             raise ModelNotConfigured("Set EMBER_API_KEY in .env (see .env.example).")
-        self.guard.check(estimate_tokens(system + user), max_tokens)
+        attachments = attachments or []
+        self.guard.check(estimate_tokens(system + user) + sum(a.tokens_estimate for a in attachments),
+                         max_tokens)
 
         body: dict = {
             "model": self.settings.model,
             # System prompt first: the API caches matching prompt prefixes automatically.
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user if not attachments else
+                          [{"type": "text", "text": user}, *[a.part for a in attachments]]}],
             "max_tokens": max_tokens,
             "temperature": 0,
             # A stable key per stage helps requests with the same instructions share a cache.
@@ -106,6 +112,7 @@ class Gateway:
             "input_tokens": tin, "cached_tokens": cached, "output_tokens": tout,
             "reasoning_tokens": reasoning, "cost_usd": round(cost, 8),
             "system": system, "user": user, "response": content,
+            "attachments": [a.label for a in attachments],
         })
         return content
 

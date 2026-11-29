@@ -166,7 +166,7 @@ class RepairOutcome(_Model):
 # Runs and reports ------------------------------------------------------------------
 
 RunStatus = Literal["verified", "visible-only", "failing"]
-BuildStage = Literal["spec", "scenarios", "code", "test"]
+BuildStage = Literal["read", "spec", "scenarios", "code", "test"]
 
 
 class RoundRecord(_Model):

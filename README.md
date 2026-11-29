@@ -15,6 +15,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/specforge.py` | Requirements to OpenAPI spec and numbered acceptance criteria (one model call, one retry) |
 | `emberforge/validation/contract_validator.py` | Checks a spec without the model (valid OpenAPI, declared error responses, defined security, criteria linked to real endpoints), and checks the running app against the locked spec every round |
 | `emberforge/prompts/` | Model instructions, one file per stage |
+| `emberforge/reader.py` | Requirements from an image or PDF, read by Muse Ember into Markdown |
 | `emberforge/build.py` | `emberforge build`: requirements to verified API in one run |
 | `emberforge/trace.py` | Prompt and token trace of every billed call, and its export |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
@@ -70,6 +71,8 @@ cp .env.example .env   # then add your Meta Model API key
 `build` takes plain-English requirements to a verified API in one run: SpecForge writes the contract, the scenario generator writes and locks the tests, CodeForge writes the app, and the test loop runs it in the Docker sandbox, repairs it (rolling back any repair that breaks something), runs the hidden tests, and lets the quality gate decide. The reported code is copied to the run's `final/` folder, and `report.md` shows every round, the reasons for the status and the cost of each stage.
 
 A real run on `examples/requirements/todo.md` (Muse Ember, Docker): 30 acceptance criteria, 42 visible and 18 hidden scenarios, first draft 6/53 visible tests passing, 53/53 after two repairs with nothing broken, 18/18 hidden, verified in 87 seconds for $0.0115.
+
+Requirements can also be a photo (whiteboard, sketch, screenshot) or a PDF: `emberforge build board.jpg`. Muse Ember reads it natively and writes it out as Markdown first, saved as the run's `requirements.md` for review, marking anything unreadable instead of guessing; the rest of the pipeline is unchanged. Preview just that step with `emberforge read board.jpg`.
 
 The stages can also be run one at a time (`spec`, `scenarios`, `code`), and `test` runs the loop on a hand-written project such as `examples/todo_api`.
 
