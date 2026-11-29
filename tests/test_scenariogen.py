@@ -475,3 +475,20 @@ def test_expected_response_values_must_fit_the_spec():
     ok = [read({"status": 200, "json_subset": {"id": "{todo_id}", "title": "t"}}, "placeholder id"),
           read({"status": 404, "json_subset": {"detail": "x"}}, "error body not judged")]
     assert problems_for([*GOOD, *ok], bundle) == []
+
+
+def test_counting_a_scenarios_own_users_list_is_allowed():
+    """Found by the scale run: with per-scenario users, "a new user's list is empty" is safe."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos"]["get"] = {
+        "operationId": "list", "summary": "l", "security": [{"BearerAuth": []}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {
+            "type": "array", "items": {"type": "object"}}}}}, "401": {"description": "x"}}}
+    bundle = SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)
+
+    def count(token, name):
+        return sc(name, steps=[{"method": "GET", "path": "/todos", "headers": {"Authorization": token},
+                                "expect": {"status": 200, "json_length": 0}}])
+    assert problems_for([*GOOD, count("Bearer test-token-s7-a", "own user")], bundle) == []
+    shared = problems_for([*GOOD, count("Bearer test-token-alice", "shared user")], bundle)
+    assert any("counts the items of an unfiltered list" in p for p in shared)

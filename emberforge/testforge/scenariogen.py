@@ -28,8 +28,8 @@ from .fixtures import bearer
 from .scenarios import BALANCED_TAGS, assign_hidden  # noqa: F401 (BALANCED_TAGS re-exported)
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
-MAX_OUTPUT_TOKENS = 16000
-BATCH_SIZE = 12  # criteria per call
+MAX_OUTPUT_TOKENS = 24000  # batches of 12 ran past 16,000 on detailed APIs
+BATCH_SIZE = 8  # criteria per call
 
 TAGS = {"functional", "positive", "negative", "authentication", "authorization",
         "boundary", "validation", "error-handling", "business-logic"}
@@ -226,6 +226,17 @@ def _expectation_problem(spec: dict, op: dict, step) -> str | None:
     return None
 
 
+def _own_user(authorization: str) -> bool:
+    """True for a per-scenario test user (test-token-<name>, not the shared alice or bob).
+
+    A list a scenario's own user sees cannot be changed by other scenarios, so counting its
+    items is safe; a shared user's list, or an unauthenticated one, can be.
+    """
+    from .fixtures import TEST_USERS, TOKEN_PREFIX
+    token = authorization.removeprefix("Bearer ").strip()
+    return token.startswith(TOKEN_PREFIX) and token not in TEST_USERS.values()
+
+
 def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> bool:
     """True if a literal path segment breaks its parameter's schema (e.g. /todos/0 with minimum 1)."""
     from ..validation.contract_validator import _resolve
@@ -300,7 +311,8 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 if body_schema is not None and not is_list:
                     problems.append(f"{s.name!r} step {i}: checks the response as a list, but the spec says "
                                     f"{match[0]} {match[1]} returns an object; check its fields with json_subset")
-                elif step.expect.json_length is not None and "?" not in step.path:
+                elif (step.expect.json_length is not None and "?" not in step.path
+                      and not _own_user(step.headers.get("Authorization", ""))):
                     problems.append(f"{s.name!r} step {i}: counts the items of an unfiltered list, which depends "
                                     "on what other scenarios created; filter by a value only this scenario uses "
                                     "(for example a unique category) or use json_each_subset")
