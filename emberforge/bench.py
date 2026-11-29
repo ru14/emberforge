@@ -50,6 +50,7 @@ def _tokens(store: Store, run_id: str) -> dict:
 def _prepare(path: Path, store: Store, gateway: Gateway, log: Log) -> dict:
     """Spec, locked scenarios and first draft for one requirements file (shared by approaches)."""
     run_id, run_dir = store.new_run()
+    store.tag_run(run_id, author="benchmark", project=Path(path).stem, kind="bench:shared")
     started = time.time()
     stage = "spec"
     requirements = load_requirements(path)
@@ -76,6 +77,8 @@ def _prepare(path: Path, store: Store, gateway: Gateway, log: Log) -> dict:
 def _approach(shared: dict, name: str, rounds: int, strategy: str, *, store: Store, gateway: Gateway,
               sandbox: str, max_examples: int, log: Log) -> dict:
     run_id, run_dir = store.new_run()
+    store.tag_run(run_id, author="benchmark", project=shared["requirements"].source and Path(shared["requirements"].source).stem,
+                  kind=f"bench:{name}")
     shutil.copytree(shared["run_dir"] / "app", run_dir / "app")
     base_id, base_dir = shared["run_id"], shared["run_dir"]
 

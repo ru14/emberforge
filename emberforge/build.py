@@ -49,8 +49,20 @@ def _stopped(store: Store, gateway: Gateway, run_id: str, run_dir: Path, stage: 
     return report
 
 
+def default_author() -> str:
+    """The person running the build: git's user.name if set, else the login name. Stays local."""
+    import getpass
+    import subprocess
+    try:
+        name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    return name or getpass.getuser()
+
+
 def build(requirements_path: Path, *, settings: Settings | None = None, sandbox: str = "docker",
-          max_rounds: int = 3, max_examples: int = 25, log: Log = print) -> Report:
+          max_rounds: int = 3, max_examples: int = 25, log: Log = print,
+          author: str | None = None, project: str | None = None) -> Report:
     settings = settings or Settings.from_env()
     store = Store(settings.home)
     gateway = Gateway(settings, store)
@@ -58,6 +70,7 @@ def build(requirements_path: Path, *, settings: Settings | None = None, sandbox:
     from_document = is_document(source)
     requirements = None if from_document else load_requirements(source)
     run_id, run_dir = store.new_run()
+    store.tag_run(run_id, author=author or default_author(), project=project or source.stem, kind="build")
     started = time.time()
     log(f"Build {run_id} -> {run_dir}")
 

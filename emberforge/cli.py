@@ -23,6 +23,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="required with --sandbox local: runs model-written code without isolation")
     b.add_argument("--max-rounds", type=int, default=3)
     b.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
+    b.add_argument("--author", help="who is running this build (default: git user.name)")
+    b.add_argument("--project", help="project name for the team report (default: the requirements file name)")
 
     t = sub.add_parser("test", help="test a project, repair failures, then run hidden validation")
     t.add_argument("project", type=Path, help="folder with app/ and scenarios.json")
@@ -52,6 +54,16 @@ def main(argv: list[str] | None = None) -> int:
     be.add_argument("--rounds", type=int, default=3, help="repair rounds for the two repairing approaches")
     be.add_argument("--max-examples", type=int, default=15, help="Schemathesis examples per endpoint")
     be.add_argument("--max-cost", type=float, default=2.0, help="stop before the next API once this much is spent")
+
+    sv = sub.add_parser("serve", help="run a build's API in the sandbox and open its interactive /docs page")
+    sv.add_argument("run_id", help="a run made by `emberforge build`")
+    sv.add_argument("--minutes", type=float, default=30, help="stop after this many minutes")
+    sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+
+    tm = sub.add_parser("team", help="write team-report.html: every build by project, with requirements clarity vs outcomes")
+    tm.add_argument("--out", type=Path, help="where to write it (default: .emberforge/team-report.html)")
+    tm.add_argument("--include-benchmark", action="store_true", help="also include benchmark runs")
 
     mu = sub.add_parser("mutate", help="mutation-test a build run: do its locked tests catch small injected bugs?")
     mu.add_argument("run_id", help="a run made by `emberforge build`")
@@ -84,6 +96,21 @@ def main(argv: list[str] | None = None) -> int:
                   max_examples=args.max_examples, max_cost=args.max_cost,
                   log=lambda m: print(m, flush=True))  # flush: progress shows even when redirected to a file
         print((out / "results.md").read_text())
+        return 0
+    if args.cmd == "serve":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .serve import serve
+        serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
+              log=lambda m: print(m, flush=True))
+        return 0
+    if args.cmd == "team":
+        from .reporting.team_report import collect, write
+        store = Store(settings.home)
+        out = write(store, args.out, include_benchmark=args.include_benchmark)
+        rows = collect(store, include_benchmark=args.include_benchmark)
+        print(f"{len(rows)} builds, {sum(r.status == 'verified' for r in rows)} verified, "
+              f"{len({r.project for r in rows})} projects -> {out}")
         return 0
     if args.cmd == "mutate":
         if args.sandbox == "local" and not args.unsafe_local:
@@ -127,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         from .build import build
         report = build(args.requirements, settings=settings, sandbox=args.sandbox,
                        max_rounds=args.max_rounds, max_examples=args.max_examples,
-                       log=lambda m: print(m, flush=True))
+                       log=lambda m: print(m, flush=True), author=args.author, project=args.project)
         print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
         print(f"Cost: ${report.cost.cost_usd:.4f} over {report.cost.calls} model call(s)")
         if report.final_app:
