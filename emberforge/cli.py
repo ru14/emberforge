@@ -71,7 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         from .bench import DEFAULT_SET, run_bench
         out = args.out or Path("bench") / "results" / _time.strftime("%Y%m%d-%H%M%S")
         run_bench(args.apis or DEFAULT_SET, out_dir=out, settings=settings, rounds=args.rounds,
-                  max_examples=args.max_examples, max_cost=args.max_cost)
+                  max_examples=args.max_examples, max_cost=args.max_cost,
+                  log=lambda m: print(m, flush=True))  # flush: progress shows even when redirected to a file
         print((out / "results.md").read_text())
         return 0
     if args.cmd == "trace":
@@ -96,7 +97,8 @@ def main(argv: list[str] | None = None) -> int:
             p.error("--sandbox local runs model-written code without isolation; add --unsafe-local to accept that")
         from .build import build
         report = build(args.requirements, settings=settings, sandbox=args.sandbox,
-                       max_rounds=args.max_rounds, max_examples=args.max_examples)
+                       max_rounds=args.max_rounds, max_examples=args.max_examples,
+                       log=lambda m: print(m, flush=True))
         print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
         print(f"Cost: ${report.cost.cost_usd:.4f} over {report.cost.calls} model call(s)")
         if report.final_app:
