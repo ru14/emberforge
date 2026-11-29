@@ -117,8 +117,8 @@ def _values_problem(spec: dict, props: dict, body: dict, partial: bool = False) 
                  list: "array", dict: "object", type(None): "null"}
     for name, value in body.items():
         rule = props.get(name)
-        if not isinstance(rule, dict):
-            continue
+        if not isinstance(rule, dict) or (isinstance(value, str) and VARIABLE.fullmatch(value)):
+            continue  # "{saved}" is replaced at run time by the saved value, with its own type
         allowed = _types(spec, rule) | ({"null"} if _allows_null(spec, rule) else set())
         actual = json_type.get(type(value))
         if allowed and actual and actual not in allowed and not (actual == "integer" and "number" in allowed):
@@ -261,6 +261,18 @@ def _route_patterns(spec: dict) -> list[tuple[str, re.Pattern, str]]:
             for method, path, _ in operations(spec)]
 
 
+MALFORMED = re.compile(r"malformed|invalid json|not (valid )?json|unparse|syntax", re.IGNORECASE)
+
+
+def _400_is_specified(bundle: SpecBundle, scenario) -> bool:
+    """A 400 for a well-formed body is possible only when the requirements define one for a rule
+    (an existing app refusing a whitespace-only field, say): a criterion the scenario names
+    states it. A declared 400 response proves nothing (generated specs declare one for bad JSON),
+    and a criterion about malformed JSON never counts, since scenario bodies are always valid JSON."""
+    texts = [c.text for c in bundle.criteria if c.id in set(scenario.criteria)]
+    return any(re.search(r"\b400\b", t) and not MALFORMED.search(t) for t in texts)
+
+
 def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[str] | None = None,
                     taken_names: set[str] | None = None) -> list[str]:
     """Problems with a set of scenarios. `required`: criteria this set must cover (default all);
@@ -335,7 +347,7 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 # A literal like {todo_id} copied from the spec is a mistake: it must be saved first.
                 problems.append(f"{s.name!r} step {i}: uses {{{var}}} before any step saves it")
             statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
-            if step.sends_body and 400 in statuses:
+            if step.sends_body and 400 in statuses and not _400_is_specified(bundle, s):
                 problems.append(
                     f"{s.name!r} step {i}: expects 400, but scenario bodies are always sent as valid "
                     "JSON, so they cannot produce a malformed-JSON 400; the spec tests cover that. "

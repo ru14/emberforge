@@ -492,3 +492,29 @@ def test_counting_a_scenarios_own_users_list_is_allowed():
     assert problems_for([*GOOD, count("Bearer test-token-s7-a", "own user")], bundle) == []
     shared = problems_for([*GOOD, count("Bearer test-token-alice", "shared user")], bundle)
     assert any("counts the items of an unfiltered list" in p for p in shared)
+
+
+def test_a_400_the_requirements_state_is_allowed():
+    """Found checking a real app: it refuses a whitespace-only transcript with 400, as its README says."""
+    rule = SpecBundle(openapi=GOOD_SPEC, criteria=[*GOOD_CRITERIA, {
+        "id": "AC-3", "text": "A title that is only whitespace is refused with 400", "endpoints": ["POST /todos"]}])
+    blank = sc("whitespace title is 400", criteria=["AC-3"], tags=["validation"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "   "}, "expect": {"status": 400}}])
+    assert problems_for([*GOOD, blank], bundle=rule) == []
+    malformed = SpecBundle(openapi=GOOD_SPEC, criteria=[*GOOD_CRITERIA, {
+        "id": "AC-3", "text": "Malformed JSON returns 400", "endpoints": ["POST /todos"]}])
+    assert any("cannot produce a malformed-JSON 400" in p for p in problems_for([*GOOD, blank], bundle=malformed))
+
+
+def test_a_saved_id_in_the_body_takes_its_own_type():
+    """Found checking a real app: {"incident_id": "{incident_id}"} is sent as the saved integer."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+        "type": "object", "required": ["title"],
+        "properties": {"title": {"type": "string"}, "parent_id": {"type": "integer"}}}
+    again = sc("second todo points at the first", tags=["business-logic"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "a"},
+         "expect": {"status": 201}, "save": {"first": "id"}},
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "b", "parent_id": "{first}"},
+         "expect": {"status": 201}}])
+    assert problems_for([*GOOD, again], bundle=SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)) == []
