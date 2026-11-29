@@ -40,6 +40,70 @@ VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # checks ------------------------------------------------------------------------------
 
+def _body_problem(spec: dict, schema, body) -> str | None:
+    """Why `body` is invalid under the request schema, or None if it is valid.
+
+    Covers what acceptance tests use: required fields, JSON types, string lengths, number
+    ranges, enums and additionalProperties: false. Unknown constructs count as valid.
+    """
+    from ..validation.contract_validator import _resolve, _types
+
+    schema = _resolve(spec, schema)
+    if not isinstance(schema, dict) or not isinstance(body, dict):
+        return None
+    props = {k: _resolve(spec, v) for k, v in (schema.get("properties") or {}).items()}
+    for name in schema.get("required") or []:
+        if name not in body:
+            return f"required field {name!r} is missing"
+    if schema.get("additionalProperties") is False:
+        extra = sorted(set(body) - set(props))
+        if extra:
+            return f"unknown field(s) {extra}"
+    json_type = {str: "string", bool: "boolean", int: "integer", float: "number",
+                 list: "array", dict: "object", type(None): "null"}
+    for name, value in body.items():
+        rule = props.get(name)
+        if not isinstance(rule, dict):
+            continue
+        allowed = _types(spec, rule) | ({"null"} if "null" in str(rule.get("anyOf", "")) else set())
+        actual = json_type.get(type(value))
+        if allowed and actual and actual not in allowed and not (actual == "integer" and "number" in allowed):
+            return f"{name!r} is {actual}, the spec allows {'/'.join(sorted(allowed))}"
+        if isinstance(value, str):
+            lo, hi = rule.get("minLength"), rule.get("maxLength")
+            if lo is not None and len(value) < lo:
+                return f"{name!r} has length {len(value)}, below the minimum {lo}"
+            if hi is not None and len(value) > hi:
+                return f"{name!r} has length {len(value)}, above the maximum {hi}"
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if rule.get("minimum") is not None and value < rule["minimum"]:
+                return f"{name!r} is {value}, below the minimum {rule['minimum']}"
+            if rule.get("maximum") is not None and value > rule["maximum"]:
+                return f"{name!r} is {value}, above the maximum {rule['maximum']}"
+        if "enum" in rule and value not in rule["enum"]:
+            return f"{name!r} is not one of {rule['enum']}"
+    return None
+
+
+def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> bool:
+    """True if a literal path segment breaks its parameter's schema (e.g. /todos/0 with minimum 1)."""
+    from ..validation.contract_validator import _resolve
+
+    params = {p.get("name"): _resolve(spec, p.get("schema")) for p in op.get("parameters", [])
+              if isinstance(p, dict) and p.get("in") == "path"}
+    for t_part, part in zip(template.strip("/").split("/"), path.strip("/").split("/")):
+        if t_part.startswith("{") and not part.startswith("{"):
+            rule = params.get(t_part[1:-1]) or {}
+            if rule.get("type") == "integer":
+                if not part.lstrip("-").isdigit():
+                    return True
+                n = int(part)
+                if (rule.get("minimum") is not None and n < rule["minimum"]) or \
+                        (rule.get("maximum") is not None and n > rule["maximum"]):
+                    return True
+    return False
+
+
 def _route_patterns(spec: dict) -> list[tuple[str, re.Pattern, str]]:
     return [(method, re.compile("^" + re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path)) + "$"), path)
             for method, path, _ in operations(spec)]
@@ -73,8 +137,21 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle) -> list[str]:
         saved: set[str] = set()
         for i, step in enumerate(s.steps, 1):
             path = step.path.split("?", 1)[0]
-            if not any(m == step.method and rx.match(path) for m, rx, _ in routes):
+            match = next(((m, p) for m, rx, p in routes if m == step.method and rx.match(path)), None)
+            if match is None:
                 problems.append(f"{s.name!r} step {i}: {step.method} {step.path} is not in the spec")
+            elif step.sends_body and isinstance(step.body, dict) and step.expect.status is not None:
+                op = bundle.openapi["paths"][match[1]][match[0].lower()]
+                req = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema")
+                if req is not None and not _literal_path_invalid(bundle.openapi, op, match[1], path):
+                    why = _body_problem(bundle.openapi, req, step.body)
+                    wanted = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
+                    if why is None and all(c == 422 for c in wanted):
+                        problems.append(f"{s.name!r} step {i}: expects 422, but every value it sends is "
+                                        "valid under the spec (check string lengths and limits)")
+                    elif why is not None and all(200 <= c < 300 for c in wanted):
+                        problems.append(f"{s.name!r} step {i}: expects success, but the body is invalid "
+                                        f"under the spec: {why}")
             used = set(VARIABLE.findall(step.path))
             for value in step.headers.values():
                 used |= set(VARIABLE.findall(value))

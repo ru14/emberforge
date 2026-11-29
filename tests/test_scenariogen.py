@@ -245,3 +245,52 @@ def test_impossible_malformed_json_tests_are_caught():
     ok = sc("unknown id is 404", tags=["error-handling"], steps=[
         {"method": "GET", "path": "/todos/5", "headers": ALICE, "expect": {"status": [400, 404]}}])
     assert problems_for([*GOOD, ok]) == []  # no body sent: a 400 is possible
+
+
+# body checked against the spec's request schema -------------------------------------------
+LIMITED = copy.deepcopy(GOOD_SPEC)
+LIMITED["paths"]["/todos"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+    "type": "object", "required": ["title"],
+    "properties": {"title": {"type": "string", "minLength": 1, "maxLength": 100},
+                   "done": {"type": "boolean"}, "priority": {"type": "integer", "minimum": 1, "maximum": 5}}}
+LIMITED_BUNDLE = SpecBundle(openapi=LIMITED, criteria=GOOD_CRITERIA)
+
+
+def post(body, status, name="boundary case"):
+    return sc(name, tags=["boundary"], steps=[{"method": "POST", "path": "/todos", "headers": ALICE,
+                                               "json": body, "expect": {"status": status}}])
+
+
+@pytest.mark.parametrize("body, status, needle", [
+    ({"title": "d" * 100}, 422, "every value it sends is valid"),        # the real miscount
+    ({"title": "ok", "priority": 5}, 422, "every value it sends is valid"),
+    ({"title": "d" * 101}, 201, "length 101, above the maximum 100"),
+    ({"title": ""}, 201, "below the minimum 1"),
+    ({"done": True}, 201, "required field 'title' is missing"),
+    ({"title": "ok", "done": "true"}, 201, "'done' is string, the spec allows boolean"),
+    ({"title": "ok", "priority": 9}, 201, "above the maximum 5"),
+])
+def test_impossible_boundary_tests_are_caught(body, status, needle):
+    problems = problems_for([*GOOD, post(body, status)], LIMITED_BUNDLE)
+    assert any(needle in p for p in problems), problems
+
+
+@pytest.mark.parametrize("body, status", [
+    ({"title": "d" * 101}, 422), ({"title": ""}, 422), ({"done": True}, 422),
+    ({"title": "ok", "done": "true"}, 422), ({"title": "d" * 100}, 201), ({"title": "ok"}, [201, 422]),
+])
+def test_consistent_boundary_tests_pass(body, status):
+    assert problems_for([*GOOD, post(body, status)], LIMITED_BUNDLE) == []
+
+
+def test_invalid_literal_path_explains_a_422():
+    spec = copy.deepcopy(LIMITED)
+    spec["paths"]["/todos/{todo_id}"]["patch"] = {
+        "operationId": "patch", "summary": "p", "security": [{"BearerAuth": []}],
+        "parameters": [{"name": "todo_id", "in": "path", "required": True, "schema": {"type": "integer", "minimum": 1}}],
+        "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"title": {"type": "string"}}}}}},
+        "responses": {"200": {"description": "ok"}, "400": {"description": "x"}, "401": {"description": "x"},
+                      "404": {"description": "x"}, "422": {"description": "x"}}}
+    patch_zero = sc("patch id zero", tags=["validation"], steps=[
+        {"method": "PATCH", "path": "/todos/0", "headers": ALICE, "json": {"title": "fine"}, "expect": {"status": 422}}])
+    assert problems_for([*GOOD, patch_zero], SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)) == []

@@ -78,10 +78,12 @@ def _failures(results: SuiteResult) -> str:
 
 
 def repair(gateway: Gateway, *, run_id: str, app_dir: Path, requirements: str,
-           results: SuiteResult, round_no: int, server_log: str = "") -> RepairOutcome:
+           results: SuiteResult, round_no: int, server_log: str = "",
+           rejected: str = "") -> RepairOutcome:
     errors = server_errors(server_log)
     user = (f"Requirements:\n{requirements or '(none given)'}\n\n"
-            f"Failing tests ({results.failed} of {results.total}):\n{_failures(results)}\n\n"
+            + (f"{rejected}\n\n" if rejected else "")
+            + f"Failing tests ({results.failed} of {results.total}):\n{_failures(results)}\n\n"
             + (f"Errors in the server log while the tests ran:\n{errors}\n\n" if errors else "")
             + f"Application source:\n{_sources(app_dir)}")
     try:

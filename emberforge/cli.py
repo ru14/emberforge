@@ -1,4 +1,5 @@
-"""Command line: `emberforge spec`, `scenarios`, `code`, `test`, `ping`, `budget` and `cleanup`."""
+"""Command line: `emberforge build`, plus the single stages `spec`, `scenarios`, `code` and `test`,
+and `trace`, `ping`, `budget` and `cleanup`."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +14,14 @@ from .store import Store
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="emberforge")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    b = sub.add_parser("build", help="requirements -> spec -> locked tests -> code -> tested, repaired, verified API")
+    b.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
+    b.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    b.add_argument("--unsafe-local", action="store_true",
+                   help="required with --sandbox local: runs model-written code without isolation")
+    b.add_argument("--max-rounds", type=int, default=3)
+    b.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
 
     t = sub.add_parser("test", help="test a project, repair failures, then run hidden validation")
     t.add_argument("project", type=Path, help="folder with app/ and scenarios.json")
@@ -33,6 +42,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("budget", help="show spending against the budget")
 
+    tr = sub.add_parser("trace", help="export every model call as trace.jsonl plus a summary (for the submission)")
+    tr.add_argument("--out", type=Path, default=Path("trace-export"), help="folder to write to")
+    tr.add_argument("--no-content", action="store_true", help="leave out prompts and responses")
+
     sub.add_parser("ping", help="make one tiny model call to check the key and settings (costs ~$0.0001)")
 
     cl = sub.add_parser("cleanup", help="remove Docker containers, networks and images left by crashed runs")
@@ -45,6 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Spent ${spent:.4f} of ${settings.budget_usd:.2f}; ${settings.budget_usd - spent:.4f} left.")
         return 0
 
+    if args.cmd == "trace":
+        from . import trace
+        jsonl, summary = trace.export(Store(settings.home), args.out, include_content=not args.no_content)
+        print(summary.read_text())
+        print(f"Wrote {jsonl} and {summary}")
+        return 0
     if args.cmd == "ping":
         return _ping(settings)
     if args.cmd == "cleanup":
@@ -55,6 +74,18 @@ def main(argv: list[str] | None = None) -> int:
         return _scenarios(args.run_id, settings)
     if args.cmd == "code":
         return _code(args.run_id, settings)
+
+    if args.cmd == "build":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local to accept that")
+        from .build import build
+        report = build(args.requirements, settings=settings, sandbox=args.sandbox,
+                       max_rounds=args.max_rounds, max_examples=args.max_examples)
+        print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
+        print(f"Cost: ${report.cost.cost_usd:.4f} over {report.cost.calls} model call(s)")
+        if report.final_app:
+            print(f"Final code: {report.final_app}")
+        return 0 if report.status == "verified" else 1
 
     if args.sandbox == "local" and not args.unsafe_local:
         p.error("--sandbox local runs code without isolation; add --unsafe-local for code you trust")
