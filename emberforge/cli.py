@@ -61,6 +61,17 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
 
+    ck = sub.add_parser("check", help="test an API your team already wrote, from its requirements (no Postman)")
+    ck.add_argument("app", type=Path, help="the app folder (main.py exposing `app`; Dockerfile optional)")
+    ck.add_argument("requirements", type=Path, help="requirements file for that app")
+    ck.add_argument("--token", action="append", default=[], metavar="NAME=TOKEN",
+                    help="a test login the app accepts, e.g. --token alice=abc123 (repeatable)")
+    ck.add_argument("--repair", type=int, default=0, metavar="ROUNDS",
+                    help="let RepairForge suggest fixes on a copy (your folder is never changed)")
+    ck.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    ck.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+    ck.add_argument("--max-examples", type=int, default=15)
+
     sc = sub.add_parser("scale", help="write requirements for many domains and build them all; report verified count, cost, time")
     sc.add_argument("--count", type=int, default=40, help="how many business domains (up to 40)")
     sc.add_argument("--workers", type=int, default=3, help="builds at a time")
@@ -112,6 +123,22 @@ def main(argv: list[str] | None = None) -> int:
         serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
               log=lambda m: print(m, flush=True))
         return 0
+    if args.cmd == "check":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs the app without isolation; add --unsafe-local")
+        from .existing import check_existing, parse_tokens
+        try:
+            tokens = parse_tokens(args.token)
+        except ValueError as exc:
+            p.error(str(exc))
+        report = check_existing(args.app, args.requirements, settings=settings, tokens=tokens, sandbox=args.sandbox,
+                                repair_rounds=args.repair, max_examples=args.max_examples,
+                                log=lambda m: print(m, flush=True))
+        print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
+        for t in report.failing_tests[:15]:
+            print(f"  failing [{t.kind}] {t.id}: {(t.message.strip().splitlines() or [''])[0][:140]}")
+        print(f"Cost: ${report.cost.cost_usd:.4f}. Report: {Path(settings.home) / 'runs' / report.run_id / 'report.html'}")
+        return 0 if report.status == "verified" else 1
     if args.cmd == "scale":
         import time as _time
 

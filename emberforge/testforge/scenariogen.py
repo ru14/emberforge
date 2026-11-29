@@ -382,7 +382,7 @@ def _needs_auth(spec: dict) -> bool:
 
 
 def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
-                       max_attempts: int = 2) -> ScenarioFile:
+                       max_attempts: int = 2, extra: str = "", auth: AuthHeader | None = None) -> ScenarioFile:
     """Return checked scenarios for the contract, or raise ContractViolation.
 
     Criteria are handled in batches of BATCH_SIZE, one call each, so every answer stays well
@@ -399,7 +399,8 @@ def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
     for n, batch in enumerate(batches, 1):
         ids = [c.id for c in batch]
         taken = {s.name for s in scenarios}
-        user = (contract + f"\n\nWrite the scenarios for these criteria only: {', '.join(ids)}."
+        user = (contract + (f"\n\n{extra}" if extra else "")
+                + f"\n\nWrite the scenarios for these criteria only: {', '.join(ids)}."
                 + (f"\nThese scenario names are already used; do not reuse them: {', '.join(sorted(taken))}"
                    if taken else ""))
         part = gateway.ask_checked(run_id=run_id, stage=f"scenarios.{n}" if len(batches) > 1 else "scenarios",
@@ -409,8 +410,9 @@ def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
                                    max_attempts=max_attempts, max_tokens=MAX_OUTPUT_TOKENS)
         scenarios += part.scenarios
     sfile = ScenarioFile(scenarios=scenarios)
-    # Spec tests on protected endpoints run as alice. Set by us, never by the model.
-    auth = AuthHeader(header="Authorization", value=bearer("alice")) if _needs_auth(bundle.openapi) else None
+    # Spec tests on protected endpoints run as alice (or the caller's choice). Never the model's.
+    if auth is None and _needs_auth(bundle.openapi):
+        auth = AuthHeader(header="Authorization", value=bearer("alice"))
     return ScenarioFile(auth=auth, scenarios=sfile.scenarios)
 
 
