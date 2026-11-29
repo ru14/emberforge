@@ -18,6 +18,8 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/build.py` | `emberforge build`: requirements to verified API in one run |
 | `emberforge/trace.py` | Prompt and token trace of every billed call, and its export |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
+| `emberforge/quality/` | Measured quality evidence: code quality before and after repair (Ruff, Bandit, Radon), test coverage per endpoint, requirements review |
+| `emberforge/reporting/html_report.py` | Self-contained `report.html` per run (no scripts, no server) |
 | `emberforge/testforge/regression.py` | Compares rounds test by test; a repair that breaks anything that passed is rolled back from a snapshot |
 | `emberforge/validation/quality_gate.py` | The only place a run's status is decided, with the reasons in plain sentences |
 | `emberforge/testforge/` | Endpoint discovery, Schemathesis spec tests, scenario tests, results |
@@ -34,6 +36,16 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/cleanup.py` | Finds and removes Docker resources left by runs that died mid-way |
 | `emberforge/store.py` | SQLite run store and model-call ledger |
 
+
+## Quality evidence
+
+Every run's report also shows measured facts, never model-assigned scores, and says "not measured" where something was not:
+
+- **Code quality, first draft vs reported code:** lint issues (Ruff), security findings (Bandit, with medium and high findings always listed in full), worst and average function complexity and maintainability index (Radon). The code is only parsed for this, never run.
+- **Test coverage per endpoint:** for each endpoint, whether the scenarios test a success case, a missing login (401), another user's data (403), an unknown id (404), invalid input (422) and a boundary value, judged only where the spec makes that applicable, with any gaps listed.
+- **Requirements review:** what SpecForge had to assume, and what the requirements leave open for a person to decide. It comes from the same SpecForge call, at no extra cost.
+
+Each run writes `report.md` and a self-contained `report.html`.
 
 ## Two kinds of tests
 

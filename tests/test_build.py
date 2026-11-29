@@ -84,6 +84,10 @@ def test_build_from_requirements_to_verified(tmp_path, monkeypatch):
     for name in ("requirements.md", "spec.yaml", "criteria.json", "scenarios.visible.json",
                  "scenarios.hidden.json", "report.md", "report.json"):
         assert (run_dir / name).exists(), name
+    assert (run_dir / "report.html").exists()
+    q = report.quality
+    assert q.code_before and q.code_after and q.code_before.lines > 0
+    assert q.tests.endpoints == 6 and q.tests.criteria_covered == 5
     final = Path(report.final_app)
     assert final == run_dir / "final" and (final / "main.py").read_text() == fixed_source()
     assert (final / "Dockerfile").exists()

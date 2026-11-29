@@ -24,7 +24,7 @@ from .exceptions import EmberForgeError, ScenariosTampered
 from .gateway import Gateway
 from .orchestrator import run_loop
 from .reporting.report_generator import write_report
-from .schemas import CallCost, Report, Tally
+from .schemas import CallCost, Report, RequirementsReview, Tally
 from .specforge import generate_spec, load_requirements, save_spec
 from .store import Store
 from .validation.contract_validator import operations
@@ -92,7 +92,9 @@ def build(requirements_path: Path, *, settings: Settings | None = None, sandbox:
                           visible=visible.scenarios, hidden=hidden.scenarios, auth=visible.auth,
                           requirements=requirements.text, locked_spec=bundle.openapi, sandbox=sandbox,
                           max_rounds=max_rounds, max_examples=max_examples, log=log,
-                          locks_ok=locks_ok, started=started)
+                          locks_ok=locks_ok, started=started,
+                          criteria=[c.id for c in bundle.criteria],
+                          requirements_review=RequirementsReview(assumptions=bundle.assumptions, gaps=bundle.gaps))
     except EmberForgeError as exc:  # e.g. the sandbox could not start
         log(f"Stopped at test: {exc}")
         return _stopped(store, gateway, run_id, run_dir, "test", exc, started, sandbox)
