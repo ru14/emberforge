@@ -109,7 +109,7 @@ def _body_problem(spec: dict, schema, body) -> str | None:
         rule = props.get(name)
         if not isinstance(rule, dict):
             continue
-        allowed = _types(spec, rule) | ({"null"} if "null" in str(rule.get("anyOf", "")) else set())
+        allowed = _types(spec, rule) | ({"null"} if _allows_null(spec, rule) else set())
         actual = json_type.get(type(value))
         if allowed and actual and actual not in allowed and not (actual == "integer" and "number" in allowed):
             return f"{name!r} is {actual}, the spec allows {'/'.join(sorted(allowed))}"
@@ -150,6 +150,21 @@ def _body_problem(spec: dict, schema, body) -> str | None:
         if "enum" in rule and value not in rule["enum"]:
             return f"{name!r} is not one of {rule['enum']}"
     return None
+
+
+def _allows_null(spec: dict, rule: dict) -> bool:
+    """type: [T, "null"], nullable: true (OpenAPI 3.0), or anyOf/oneOf with a null branch."""
+    from ..validation.contract_validator import _resolve
+
+    t = rule.get("type")
+    if t == "null" or (isinstance(t, list) and "null" in t) or rule.get("nullable") is True:
+        return True
+    for key in ("anyOf", "oneOf"):
+        for sub in rule.get(key) or []:
+            sub = _resolve(spec, sub)
+            if isinstance(sub, dict) and _allows_null(spec, sub):
+                return True
+    return False
 
 
 def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> bool:

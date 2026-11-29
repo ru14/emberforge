@@ -34,7 +34,7 @@ def test_sample_app_passes():
     ("eval('1')", "eval() is not allowed"),
     ("exec('x=1')", "exec() is not allowed"),
     ("__import__('os')", "__import__() is not allowed"),
-    ("getattr(app, 'x')", "getattr() is not allowed"),
+    ("getattr(app, name)", "getattr() is not allowed"),
     ("x = open('f')", "open() is not allowed"),
     ("y = ().__class__.__bases__", ".__bases__ is not allowed"),
     ("z = __builtins__", "__builtins__ is not allowed"),
@@ -114,3 +114,11 @@ def test_prompt_matches_the_checks():
     for needle in ["main_py", "app = FastAPI", "test-token-alice", "test-token-bob", "StrictBool",
                    "exclude_unset", "HTTPBearer(auto_error=False)", "no eval, exec, compile, open"]:
         assert needle in prompt
+
+
+def test_getattr_with_a_plain_name_is_allowed():
+    """Found by the benchmark: RepairForge's getattr(obj, "x", None) was rejected and ended repair."""
+    ok = GOOD_APP + "x = getattr(app, 'title', None)\nsetattr(app, 'debug', False)\n"
+    assert check_code(ok) == []
+    for bad in ("getattr(app, name)", "getattr(app, '__class__')", "getattr(app, 'not an identifier')"):
+        assert any("getattr() is not allowed" in p for p in check_code(GOOD_APP + f"y = {bad}\n")), bad

@@ -36,6 +36,7 @@ from .validation.contract_validator import check_running
 from .validation.quality_gate import decide
 
 Log = Callable[[str], None]
+REJECTED_ATTEMPTS = 2  # rejected (never applied) repair attempts allowed per round
 
 
 def make_sandbox(kind: str, app_dir: Path):
@@ -172,18 +173,33 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
         rounds.append(record)
         if best.failed == 0 or round_no == max_rounds:
             break
+        fix = None
         try:
-            if repair_strategy == "regenerate":
-                from .codeforge import regenerate
-                fix = regenerate(gateway, run_id=run_id, app_dir=app_dir, bundle=spec_bundle, results=best,
-                                 round_no=round_no + 1, server_log=best_log, rejected=rejected)
-            else:
-                fix = repairforge.repair(gateway, run_id=run_id, app_dir=app_dir, requirements=requirements,
+            for attempt in range(1, REJECTED_ATTEMPTS + 1):
+                try:
+                    if repair_strategy == "regenerate":
+                        from .codeforge import regenerate
+                        fix = regenerate(gateway, run_id=run_id, app_dir=app_dir, bundle=spec_bundle,
                                          results=best, round_no=round_no + 1, server_log=best_log,
                                          rejected=rejected)
-        except (ModelNotConfigured, BudgetExceeded, PatchRejected, ContractViolation) as exc:
+                    else:
+                        fix = repairforge.repair(gateway, run_id=run_id, app_dir=app_dir,
+                                                 requirements=requirements, results=best,
+                                                 round_no=round_no + 1, server_log=best_log, rejected=rejected)
+                    break
+                except (PatchRejected, ContractViolation) as exc:
+                    # Nothing was applied, so the code is unchanged: ask again, saying why.
+                    notes.append(f"Repair {round_no + 1} attempt {attempt} was rejected before it was "
+                                 f"applied: {str(exc).splitlines()[0][:200]}")
+                    log(notes[-1])
+                    rejected = (f"Your previous repair attempt was rejected before it was applied, because "
+                                f"{exc}. Keep to the rules and try again.")
+        except (ModelNotConfigured, BudgetExceeded) as exc:
             notes.append(f"Repair stopped before round {round_no + 1}: {exc}")
             log(notes[-1])
+            break
+        if fix is None:
+            notes.append(f"Repair stopped: {REJECTED_ATTEMPTS} attempts in a row were rejected.")
             break
         (run_dir / f"patch-{round_no + 1}.diff").write_text(fix.diff)
         record.repair = fix.explanation

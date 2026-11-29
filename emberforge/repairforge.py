@@ -33,8 +33,9 @@ Rules:
 - Import only from fastapi, pydantic, starlette, typing, typing_extensions and these standard
   modules: datetime, enum, uuid, re, decimal, dataclasses, collections, itertools, functools,
   math, threading, secrets, hmac, hashlib, string, copy, operator, http, json, time.
-- No file, network, process or environment access; no eval, exec, compile, open, getattr or
-  __import__. Patches that break these rules are rejected without being applied."""
+- No file, network, process or environment access; no eval, exec, compile, open or __import__;
+  getattr/setattr only with a literal attribute name. Patches that break these rules are
+  rejected without being applied."""
 
 
 def _sources(app_dir: Path) -> str:

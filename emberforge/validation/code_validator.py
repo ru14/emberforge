@@ -24,6 +24,16 @@ BANNED_NAMES = {"__builtins__", "__loader__", "__spec__"}
 BANNED_ATTRIBUTES = {"__subclasses__", "__globals__", "__code__", "__builtins__", "__bases__",
                      "__mro__", "__getattribute__", "__dict__", "__closure__", "f_globals", "f_back"}
 TEST_TOKENS = ("test-token-alice", "test-token-bob")
+ATTRIBUTE_CALLS = {"getattr", "setattr", "delattr"}
+
+
+def _plain_attribute(call: ast.Call) -> bool:
+    """getattr/setattr/delattr whose attribute is a literal, non-dunder name."""
+    if len(call.args) < 2:
+        return False
+    name = call.args[1]
+    return (isinstance(name, ast.Constant) and isinstance(name.value, str)
+            and not name.value.startswith("__") and name.value.isidentifier())
 
 
 def _module_root(name: str | None) -> str:
@@ -62,7 +72,11 @@ def check_code(source: str, *, filename: str = "main.py", require_app: bool = Tr
             if node.level == 0 and _module_root(node.module) not in ALLOWED_MODULES:
                 problems.append(f"{where}: import from {node.module!r} is not allowed")
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in BANNED_CALLS:
-            problems.append(f"{where}: call to {node.func.id}() is not allowed")
+            if node.func.id in ATTRIBUTE_CALLS and _plain_attribute(node):
+                continue  # getattr(obj, "name", default) is ordinary code
+            problems.append(f"{where}: call to {node.func.id}() is not allowed"
+                            + (" (allowed only with a plain attribute name such as getattr(obj, \"name\"))"
+                               if node.func.id in ATTRIBUTE_CALLS else ""))
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             problems.append(f"{where}: use of {node.id} is not allowed")
         elif isinstance(node, ast.Attribute) and node.attr in BANNED_ATTRIBUTES:

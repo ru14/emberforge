@@ -132,3 +132,12 @@ def test_a_repair_that_changes_the_contract_is_rolled_back(tmp_path):
     assert any("[contract]" in x for x in report.rounds[1].regressed)
     assert "field 'id' is string, the spec says integer" in sent[1]
     assert "The running API matches the locked spec." in report.reasons
+
+
+def test_a_rejected_repair_is_retried_not_the_end(tmp_path):
+    """Found by the benchmark: one patch that failed the code checks stopped all repairs."""
+    forbidden = "import subprocess\n" + fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [forbidden, fixed_source()])
+    assert report.status == "verified", report.notes
+    assert any("attempt 1 was rejected before it was applied" in n for n in report.notes)
+    assert "was rejected before it was applied" in sent[1] and "'subprocess' is not allowed" in sent[1]

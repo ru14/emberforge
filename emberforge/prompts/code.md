@@ -42,5 +42,6 @@ Restrictions (the file is checked before it runs, and rejected if it breaks thes
 - Import only from: fastapi, pydantic, starlette, typing, typing_extensions, datetime, enum,
   uuid, re, decimal, dataclasses, collections, itertools, functools, math, threading, secrets,
   hmac, hashlib, string, copy, operator, http, json, time.
-- No file, network, process or environment access; no eval, exec, compile, open or __import__.
+- No file, network, process or environment access; no eval, exec, compile, open or __import__;
+  getattr/setattr only with a literal attribute name.
 - No print statements, no `if __name__ == "__main__"` block; uvicorn starts the app.

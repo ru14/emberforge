@@ -409,3 +409,16 @@ def test_list_assertions_must_match_the_response_shape():
     ok = [get("/todos?category=only-mine", {"status": 200, "json_length": 0}, "filtered count"),
           get("/todos", {"status": 200, "json_each_subset": {"owner": "alice"}}, "each item")]
     assert problems_for([*GOOD, *ok], bundle) == []
+
+
+@pytest.mark.parametrize("rule", [
+    # Found by the benchmark: "set gpa to null" was rejected though the spec allows null.
+    {"type": ["number", "null"]},
+    {"type": "number", "nullable": True},
+    {"anyOf": [{"type": "number"}, {"type": "null"}]},
+])
+def test_nullable_fields_accept_null(rule):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": {"gpa": rule}}
+    assert _body_problem({}, schema, {"gpa": None}) is None
+    assert _body_problem({}, {"type": "object", "properties": {"gpa": {"type": "number"}}}, {"gpa": None})
