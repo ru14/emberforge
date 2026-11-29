@@ -121,3 +121,16 @@ def test_contract_does_not_compare_bodies_on_204():
         "application/json": {"schema": {"type": "object", "properties": {"id": {"type": "integer"}}}}}
     failed = {r.id: r.message for r in check_running(locked, sample_spec()) if r.outcome != "passed"}
     assert "DELETE /todos/{todo_id}" not in failed, failed
+
+
+def test_net_gain_is_kept_unless_the_contract_breaks():
+    before = suite("passed", "failed", "failed", "failed")
+    after = suite("failed", "passed", "passed", "passed")
+    assert regression.compare(before, after).keep
+    contract_before = SuiteResult(suite="b", tests=[TestResult(id="c", kind="contract", outcome="passed"),
+                                                    TestResult(id="s1", kind="scenario", outcome="failed"),
+                                                    TestResult(id="s2", kind="scenario", outcome="failed")])
+    contract_after = SuiteResult(suite="a", tests=[TestResult(id="c", kind="contract", outcome="failed"),
+                                                   TestResult(id="s1", kind="scenario", outcome="passed"),
+                                                   TestResult(id="s2", kind="scenario", outcome="passed")])
+    assert not regression.compare(contract_before, contract_after).keep  # API drift is never kept

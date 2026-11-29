@@ -21,19 +21,27 @@ ALLOWED_MODULES = {
 BANNED_CALLS = {"eval", "exec", "compile", "open", "__import__", "breakpoint", "input",
                 "globals", "locals", "vars", "getattr", "setattr", "delattr"}
 BANNED_NAMES = {"__builtins__", "__loader__", "__spec__"}
+# Attributes used to climb out of normal code (to builtins, globals or other classes). Ordinary
+# idioms such as obj.__dict__ or getattr(self, field) are allowed: the sandbox isolates the code.
 BANNED_ATTRIBUTES = {"__subclasses__", "__globals__", "__code__", "__builtins__", "__bases__",
-                     "__mro__", "__getattribute__", "__dict__", "__closure__", "f_globals", "f_back"}
+                     "__mro__", "__getattribute__", "__closure__", "__import__", "f_globals", "f_back",
+                     "f_locals", "gi_frame", "tb_frame"}
 TEST_TOKENS = ("test-token-alice", "test-token-bob")
 ATTRIBUTE_CALLS = {"getattr", "setattr", "delattr"}
 
 
 def _plain_attribute(call: ast.Call) -> bool:
-    """getattr/setattr/delattr whose attribute is a literal, non-dunder name."""
+    """getattr/setattr/delattr unless the attribute is a literal dunder or escape name.
+
+    A computed name (getattr(self, field)) is ordinary Pydantic code and is allowed.
+    """
     if len(call.args) < 2:
         return False
     name = call.args[1]
-    return (isinstance(name, ast.Constant) and isinstance(name.value, str)
-            and not name.value.startswith("__") and name.value.isidentifier())
+    if isinstance(name, ast.Constant):
+        return (isinstance(name.value, str) and not name.value.startswith("__")
+                and name.value not in BANNED_ATTRIBUTES)
+    return True
 
 
 def _module_root(name: str | None) -> str:
@@ -75,7 +83,7 @@ def check_code(source: str, *, filename: str = "main.py", require_app: bool = Tr
             if node.func.id in ATTRIBUTE_CALLS and _plain_attribute(node):
                 continue  # getattr(obj, "name", default) is ordinary code
             problems.append(f"{where}: call to {node.func.id}() is not allowed"
-                            + (" (allowed only with a plain attribute name such as getattr(obj, \"name\"))"
+                            + (" (not with a dunder or escape attribute name)"
                                if node.func.id in ATTRIBUTE_CALLS else ""))
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             problems.append(f"{where}: use of {node.id} is not allowed")

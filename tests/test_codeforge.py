@@ -34,7 +34,7 @@ def test_sample_app_passes():
     ("eval('1')", "eval() is not allowed"),
     ("exec('x=1')", "exec() is not allowed"),
     ("__import__('os')", "__import__() is not allowed"),
-    ("getattr(app, name)", "getattr() is not allowed"),
+    ("getattr(app, '__globals__')", "getattr() is not allowed"),
     ("x = open('f')", "open() is not allowed"),
     ("y = ().__class__.__bases__", ".__bases__ is not allowed"),
     ("z = __builtins__", "__builtins__ is not allowed"),
@@ -120,5 +120,13 @@ def test_getattr_with_a_plain_name_is_allowed():
     """Found by the benchmark: RepairForge's getattr(obj, "x", None) was rejected and ended repair."""
     ok = GOOD_APP + "x = getattr(app, 'title', None)\nsetattr(app, 'debug', False)\n"
     assert check_code(ok) == []
-    for bad in ("getattr(app, name)", "getattr(app, '__class__')", "getattr(app, 'not an identifier')"):
-        assert any("getattr() is not allowed" in p for p in check_code(GOOD_APP + f"y = {bad}\n")), bad
+    for bad in ("getattr(app, '__class__')", "getattr(app, '__globals__')", "setattr(app, '__dict__', 1)"):
+        assert any("getattr() is not allowed" in p or "setattr() is not allowed" in p
+                   for p in check_code(GOOD_APP + f"y = {bad}\n")), bad
+
+
+def test_ordinary_pydantic_idioms_are_allowed():
+    """Found by the benchmark: getattr(self, field) and self.__dict__ in a repair were rejected."""
+    ok = GOOD_APP + ("class M:\n    def f(self, k):\n        return getattr(self, k), self.__dict__.get(k)\n")
+    assert check_code(ok) == []
+    assert any(".__subclasses__ is not allowed" in p for p in check_code(GOOD_APP + "x = object.__subclasses__()\n"))

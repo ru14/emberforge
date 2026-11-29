@@ -103,12 +103,11 @@ def _run(tmp_path, project, answers):
 
 
 def test_a_repair_that_breaks_a_passing_test_is_rolled_back(tmp_path):
-    # Attempt 1 fixes both bugs but breaks the health check, which passed before.
-    # (Returning an empty list instead would not count: "every listed todo is alice's" is
-    # trivially true for an empty list, a weakness mutation testing is meant to expose.)
-    breaks_health = fixed_source().replace(
+    # Attempt 1 fixes nothing and breaks the health check, which passed before: a net loss.
+    # (A repair that breaks a test but fixes more is kept: see the net-gain test below.)
+    breaks_health = (SAMPLE / "app" / "main.py").read_text().replace(
         '    return {"status": "ok"}', '    raise HTTPException(500, "broken")')
-    assert breaks_health != fixed_source()
+    assert "broken" in breaks_health
     report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [breaks_health, fixed_source()])
 
     assert report.status == "verified", report.model_dump_json(include={"reasons", "failing_tests"}, indent=1)
@@ -162,3 +161,13 @@ def test_a_first_draft_that_does_not_start_can_be_repaired(tmp_path):
     assert report.rounds[0].passed == 0 and report.rounds[0].total == 1
     assert "the app starts" in sent[0] and "draft crash" in sent[0]
     assert report.status == "verified", report.notes
+
+
+def test_a_repair_that_fixes_more_than_it_breaks_is_kept(tmp_path):
+    """Found by the benchmark: a repair taking 42 to 75 passing was rolled back for breaking 4."""
+    gain = fixed_source().replace('    return {"status": "ok"}', '    raise HTTPException(500, "broken")')
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [gain, fixed_source()])
+    assert not report.rounds[1].rolled_back and report.rounds[1].regressed
+    assert any("kept as a net gain" in n for n in report.notes)
+    assert "passed before it and fail now" in sent[1] and "GET /health" in sent[1]
+    assert report.status == "verified"

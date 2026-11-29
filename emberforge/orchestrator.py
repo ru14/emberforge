@@ -170,8 +170,15 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
                 best_round, best, best_log = round_no, results, server_log
                 regression.snapshot(app_dir, snapshots / f"round-{round_no}")
                 rejected = ""
+                if cmp.regressed:  # kept as a clear net gain: make sure the next repair restores these
+                    messages = {f"[{t.kind}] {t.id}": t.message for t in results.tests}
+                    rejected = ("Your previous repair was kept because it fixed far more than it broke, but "
+                                "these tests passed before it and fail now; fix them too:\n"
+                                + "\n".join(f"- {l}: {messages.get(l, '').strip()[:300]}" for l in cmp.regressed[:8]))
+                    notes.append(f"Repair {round_no} was kept as a net gain (fixed {len(cmp.fixed)}, "
+                                 f"broke {len(cmp.regressed)}).")
                 log(f"Round {round_no}: visible {results.passed}/{results.total} passed "
-                    f"(fixed {len(cmp.fixed)}, broke 0)")
+                    f"(fixed {len(cmp.fixed)}, broke {len(cmp.regressed)})")
             else:
                 regression.restore(snapshots / f"round-{best_round}", app_dir)
                 record.rolled_back = True
@@ -235,9 +242,16 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
     if hidden and lock_state is not False:
         box = make_sandbox(sandbox, app_dir)  # app_dir holds the best round's code
         try:
-            base = box.start()
-            hidden_results = run_suite(name="hidden", base_url=base, scenarios=hidden,
-                                       out_dir=run_dir / "results", include_schema=False)
+            try:
+                base = box.start()
+            except SandboxError as exc:  # e.g. a first draft that never started: every hidden test fails
+                hidden_results = SuiteResult(suite="hidden", tests=[
+                    TestResult(id=s.name, kind="scenario", outcome="failed",
+                               message=f"the app did not start: {str(exc).splitlines()[0][:200]}") for s in hidden])
+                base = None
+            if base is not None:
+                hidden_results = run_suite(name="hidden", base_url=base, scenarios=hidden,
+                                           out_dir=run_dir / "results", include_schema=False)
         finally:
             box.stop()
         log(f"Hidden validation: {hidden_results.passed}/{hidden_results.total} passed")
