@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Callable
 
 from .codeforge import generate_code, write_app
+from .reader import is_document, read_requirements
 from .config import Settings
 from .exceptions import EmberForgeError, ScenariosTampered
 from .gateway import Gateway
 from .orchestrator import run_loop
 from .reporting.report_generator import write_report
-from .schemas import CallCost, Report, RequirementsReview, Tally
+from .schemas import complete_checklist, CallCost, Report, RequirementsReview, Tally
 from .specforge import generate_spec, load_requirements, save_spec
 from .store import Store
 from .validation.contract_validator import operations
@@ -48,19 +49,40 @@ def _stopped(store: Store, gateway: Gateway, run_id: str, run_dir: Path, stage: 
     return report
 
 
+def default_author() -> str:
+    """The person running the build: git's user.name if set, else the login name. Stays local."""
+    import getpass
+    import subprocess
+    try:
+        name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    return name or getpass.getuser()
+
+
 def build(requirements_path: Path, *, settings: Settings | None = None, sandbox: str = "docker",
-          max_rounds: int = 3, max_examples: int = 25, log: Log = print) -> Report:
+          max_rounds: int = 3, max_examples: int = 25, log: Log = print,
+          author: str | None = None, project: str | None = None) -> Report:
     settings = settings or Settings.from_env()
     store = Store(settings.home)
     gateway = Gateway(settings, store)
-    requirements = load_requirements(requirements_path)
+    source = Path(requirements_path)
+    from_document = is_document(source)
+    requirements = None if from_document else load_requirements(source)
     run_id, run_dir = store.new_run()
+    store.tag_run(run_id, author=author or default_author(), project=project or source.stem, kind="build")
     started = time.time()
     log(f"Build {run_id} -> {run_dir}")
-    (run_dir / "requirements.md").write_text(requirements.text + "\n")
 
-    stage = "spec"
+    stage = "read" if from_document else "spec"
     try:
+        if from_document:  # a photo, screenshot or PDF: Muse Ember reads it first
+            shutil.copy2(source, run_dir / f"requirements-source{source.suffix.lower()}")
+            requirements = read_requirements(gateway, run_id=run_id, path=source)
+            log(f"Read {len(requirements.text):,} characters of requirements from {source.name}")
+            stage = "spec"
+        (run_dir / "requirements.md").write_text(requirements.text + "\n")
+
         bundle, check = generate_spec(gateway, run_id=run_id, requirements=requirements)
         save_spec(bundle, check, run_dir)
         log(f"Spec: {len(list(operations(bundle.openapi)))} endpoints, {len(bundle.criteria)} acceptance criteria"
@@ -94,7 +116,8 @@ def build(requirements_path: Path, *, settings: Settings | None = None, sandbox:
                           max_rounds=max_rounds, max_examples=max_examples, log=log,
                           locks_ok=locks_ok, started=started,
                           criteria=[c.id for c in bundle.criteria],
-                          requirements_review=RequirementsReview(assumptions=bundle.assumptions, gaps=bundle.gaps))
+                          requirements_review=RequirementsReview(assumptions=bundle.assumptions, gaps=bundle.gaps,
+                                                              checklist=complete_checklist(bundle.requirements_check)))
     except EmberForgeError as exc:  # e.g. the sandbox could not start
         log(f"Stopped at test: {exc}")
         return _stopped(store, gateway, run_id, run_dir, "test", exc, started, sandbox)

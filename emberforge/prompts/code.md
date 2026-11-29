@@ -23,10 +23,12 @@ Validation:
 - Invalid input must produce FastAPI's normal 422 response.
 
 Authentication (only if the spec defines a security scheme):
-- Use `HTTPBearer(auto_error=False)` and return 401 yourself when the token is missing or not
-  one of these fixed test tokens. Accept exactly these and nothing else:
-    "test-token-alice" -> user "alice"
-    "test-token-bob"   -> user "bob"
+- Use `HTTPBearer(auto_error=False)`. Accept any token of the form "test-token-<name>", where
+  <name> matches ^[a-z0-9-]{1,40}$, and treat <name> as the user: "test-token-alice" is user
+  "alice", "test-token-s12-bob" is user "s12-bob". Return 401 yourself for a missing token or
+  any other token. Tests give each scenario its own users this way, so keep no fixed user list.
+- If the requirements give named users fixed roles (for example "alice is an admin"), apply
+  those roles by name; every other user gets the ordinary, least-privileged role.
 - Each record belongs to the user who created it. Lists return only the caller's records.
   Acting on another user's record returns 403. A record that does not exist returns 404.
   Check existence (404) before ownership (403).
@@ -42,5 +44,6 @@ Restrictions (the file is checked before it runs, and rejected if it breaks thes
 - Import only from: fastapi, pydantic, starlette, typing, typing_extensions, datetime, enum,
   uuid, re, decimal, dataclasses, collections, itertools, functools, math, threading, secrets,
   hmac, hashlib, string, copy, operator, http, json, time.
-- No file, network, process or environment access; no eval, exec, compile, open or __import__.
+- No file, network, process or environment access; no eval, exec, compile, open or __import__;
+  no dunder attributes such as __class__ or __globals__.
 - No print statements, no `if __name__ == "__main__"` block; uvicorn starts the app.

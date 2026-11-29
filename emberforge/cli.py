@@ -16,12 +16,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     b = sub.add_parser("build", help="requirements -> spec -> locked tests -> code -> tested, repaired, verified API")
-    b.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
+    b.add_argument("requirements", type=Path,
+                   help="plain-English requirements: Markdown, or an image or PDF Muse Ember reads first")
     b.add_argument("--sandbox", choices=["docker", "local"], default="docker")
     b.add_argument("--unsafe-local", action="store_true",
                    help="required with --sandbox local: runs model-written code without isolation")
     b.add_argument("--max-rounds", type=int, default=3)
     b.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
+    b.add_argument("--author", help="who is running this build (default: git user.name)")
+    b.add_argument("--project", help="project name for the team report (default: the requirements file name)")
 
     t = sub.add_parser("test", help="test a project, repair failures, then run hidden validation")
     t.add_argument("project", type=Path, help="folder with app/ and scenarios.json")
@@ -30,6 +33,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="required with --sandbox local: runs the app on this machine without isolation")
     t.add_argument("--max-rounds", type=int, default=3)
     t.add_argument("--max-examples", type=int, default=25, help="Schemathesis examples per endpoint")
+
+    rd = sub.add_parser("read", help="read the requirements in an image, PDF or audio file and print them as Markdown")
+    rd.add_argument("file", type=Path, help="a .png, .jpg, .webp, .gif, .pdf, .wav or .mp3")
 
     sp = sub.add_parser("spec", help="turn a requirements file into an OpenAPI spec and acceptance criteria")
     sp.add_argument("requirements", type=Path, help="Markdown file of plain-English requirements")
@@ -48,6 +54,49 @@ def main(argv: list[str] | None = None) -> int:
     be.add_argument("--rounds", type=int, default=3, help="repair rounds for the two repairing approaches")
     be.add_argument("--max-examples", type=int, default=15, help="Schemathesis examples per endpoint")
     be.add_argument("--max-cost", type=float, default=2.0, help="stop before the next API once this much is spent")
+
+    sv = sub.add_parser("serve", help="run a build's API in the sandbox and open its interactive /docs page")
+    sv.add_argument("run_id", help="a run made by `emberforge build`")
+    sv.add_argument("--minutes", type=float, default=30, help="stop after this many minutes")
+    sv.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    sv.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+
+    sg = sub.add_parser("suggest-tests", help="write the tests a build run is missing, and check they catch its surviving mutants")
+    sg.add_argument("run_id", help="a build run (run `emberforge mutate` on it first to include surviving mutants)")
+    sg.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    sg.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+
+    co2 = sub.add_parser("coach", help="before building: what the requirements are missing, and what to add")
+    co2.add_argument("requirements", type=Path, help="the requirements file to review")
+
+    ck = sub.add_parser("check", help="test an API your team already wrote, from its requirements (no Postman)")
+    ck.add_argument("app", type=Path, help="the app folder (main.py exposing `app`; Dockerfile optional)")
+    ck.add_argument("requirements", type=Path, help="requirements file for that app")
+    ck.add_argument("--token", action="append", default=[], metavar="NAME=TOKEN",
+                    help="a test login the app accepts, e.g. --token alice=abc123 (repeatable)")
+    ck.add_argument("--repair", type=int, default=0, metavar="ROUNDS",
+                    help="let RepairForge suggest fixes on a copy (your folder is never changed)")
+    ck.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    ck.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+    ck.add_argument("--max-examples", type=int, default=15)
+
+    sc = sub.add_parser("scale", help="write requirements for many domains and build them all; report verified count, cost, time")
+    sc.add_argument("--count", type=int, default=40, help="how many business domains (up to 40)")
+    sc.add_argument("--workers", type=int, default=3, help="builds at a time")
+    sc.add_argument("--max-cost", type=float, default=1.5, help="no new builds once this much is spent")
+    sc.add_argument("--max-examples", type=int, default=15)
+    sc.add_argument("--out", type=Path, default=None, help="results folder (default: scale/results/<timestamp>)")
+    sc.add_argument("--requirements-only", action="store_true", help="write the requirements files and stop")
+
+    tm = sub.add_parser("team", help="write team-report.html: every build by project, with requirements clarity vs outcomes")
+    tm.add_argument("--out", type=Path, help="where to write it (default: .emberforge/team-report.html)")
+    tm.add_argument("--include-benchmark", action="store_true", help="also include benchmark runs")
+
+    mu = sub.add_parser("mutate", help="mutation-test a build run: do its locked tests catch small injected bugs?")
+    mu.add_argument("run_id", help="a run made by `emberforge build`")
+    mu.add_argument("--max", type=int, default=12, help="how many mutants to make")
+    mu.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    mu.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
 
     tr = sub.add_parser("trace", help="export every model call as trace.jsonl plus a summary (for the submission)")
     tr.add_argument("--out", type=Path, default=Path("trace-export"), help="folder to write to")
@@ -75,6 +124,89 @@ def main(argv: list[str] | None = None) -> int:
                   log=lambda m: print(m, flush=True))  # flush: progress shows even when redirected to a file
         print((out / "results.md").read_text())
         return 0
+    if args.cmd == "serve":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .serve import serve
+        serve(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, minutes=args.minutes,
+              log=lambda m: print(m, flush=True))
+        return 0
+    if args.cmd == "suggest-tests":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .fixit import docker_runner, suggest
+        from .gateway import Gateway
+        store = Store(settings.home)
+        run_dir = store.runs_dir / args.run_id
+        try:
+            md = suggest(Gateway(settings, store), run_dir, docker_runner(run_dir, args.sandbox),
+                         log=lambda m: print(m, flush=True))
+        except EmberForgeError as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        print(md.read_text())
+        return 0
+    if args.cmd == "coach":
+        from . import coach
+        from .gateway import Gateway
+        try:
+            result = coach.coach(Gateway(settings, Store(settings.home)), args.requirements)
+        except EmberForgeError as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        report, improved = coach.write(result, args.requirements)
+        print(report.read_text())
+        print(f"Wrote {report} and {improved}")
+        return 0
+    if args.cmd == "check":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs the app without isolation; add --unsafe-local")
+        from .existing import check_existing, parse_tokens
+        try:
+            tokens = parse_tokens(args.token)
+        except ValueError as exc:
+            p.error(str(exc))
+        report = check_existing(args.app, args.requirements, settings=settings, tokens=tokens, sandbox=args.sandbox,
+                                repair_rounds=args.repair, max_examples=args.max_examples,
+                                log=lambda m: print(m, flush=True))
+        print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
+        for t in report.failing_tests[:15]:
+            print(f"  failing [{t.kind}] {t.id}: {(t.message.strip().splitlines() or [''])[0][:140]}")
+        print(f"Cost: ${report.cost.cost_usd:.4f}. Report: {Path(settings.home) / 'runs' / report.run_id / 'report.html'}")
+        return 0 if report.status == "verified" else 1
+    if args.cmd == "scale":
+        import time as _time
+
+        from .gateway import Gateway
+        from .scale import DOMAINS, run_scale, write_requirements
+        log = lambda m: print(m, flush=True)  # noqa: E731
+        print("Writing requirements...", flush=True)
+        paths = write_requirements(Gateway(settings, Store(settings.home)), DOMAINS[:args.count], log=log)
+        if args.requirements_only:
+            print(f"{len(paths)} requirements files ready.")
+            return 0
+        out = args.out or Path("scale") / "results" / _time.strftime("%Y%m%d-%H%M%S")
+        print(f"Building {len(paths)} APIs, {args.workers} at a time...", flush=True)
+        md = run_scale(paths, out_dir=out, settings=settings, workers=args.workers, max_cost=args.max_cost,
+                       max_examples=args.max_examples, log=log)
+        print(md.read_text())
+        return 0
+    if args.cmd == "team":
+        from .reporting.team_report import collect, write
+        store = Store(settings.home)
+        out = write(store, args.out, include_benchmark=args.include_benchmark)
+        rows = collect(store, include_benchmark=args.include_benchmark)
+        print(f"{len(rows)} builds, {sum(r.status == 'verified' for r in rows)} verified, "
+              f"{len({r.project for r in rows})} projects -> {out}")
+        return 0
+    if args.cmd == "mutate":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .quality.mutation import mutate_run
+        md = mutate_run(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, limit=args.max,
+                        log=lambda m: print(m, flush=True))
+        print(md.read_text())
+        return 0
     if args.cmd == "trace":
         from . import trace
         jsonl, summary = trace.export(Store(settings.home), args.out, include_content=not args.no_content)
@@ -85,6 +217,17 @@ def main(argv: list[str] | None = None) -> int:
         return _ping(settings)
     if args.cmd == "cleanup":
         return _cleanup(args.dry_run)
+    if args.cmd == "read":
+        from .gateway import Gateway
+        from .reader import read_requirements
+        store = Store(settings.home)
+        try:
+            reqs = read_requirements(Gateway(settings, store), run_id=None, path=args.file)
+        except (EmberForgeError, ValueError) as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        print(reqs.text)
+        return 0
     if args.cmd == "spec":
         return _spec(args.requirements, settings)
     if args.cmd == "scenarios":
@@ -98,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         from .build import build
         report = build(args.requirements, settings=settings, sandbox=args.sandbox,
                        max_rounds=args.max_rounds, max_examples=args.max_examples,
-                       log=lambda m: print(m, flush=True))
+                       log=lambda m: print(m, flush=True), author=args.author, project=args.project)
         print(f"\n{report.status.upper()}: " + " ".join(report.reasons))
         print(f"Cost: ${report.cost.cost_usd:.4f} over {report.cost.calls} model call(s)")
         if report.final_app:

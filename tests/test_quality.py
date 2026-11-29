@@ -126,3 +126,14 @@ def test_model_text_is_escaped():
 def test_missing_measurements_say_so():
     html = render_html(report(quality=QualityEvidence(code_after=code_quality.analyze(SAMPLE / "app"))))
     assert "not measured" in html  # no first-draft analysis
+
+
+def test_reports_show_the_requirements_checklist():
+    from emberforge.reporting.report_generator import render_markdown
+    from emberforge.schemas import RequirementCheck
+    checklist = [RequirementCheck(area="data", status="specified", evidence="title 1 to 100"),
+                 RequirementCheck(area="limits", status="missing", evidence="no <script> limit")]
+    r = report(quality=QualityEvidence(requirements=RequirementsReview(checklist=checklist)))
+    html = render_html(r)
+    assert "1 of 2 areas specified, 0 partly, 1 missing" in html and "&lt;script&gt;" in html
+    assert "Requirements coverage: 1 specified, 0 partly, 1 missing (of 2 areas)" in render_markdown(r)

@@ -28,8 +28,8 @@ from .fixtures import bearer
 from .scenarios import BALANCED_TAGS, assign_hidden  # noqa: F401 (BALANCED_TAGS re-exported)
 
 PROMPTS = Path(__file__).resolve().parents[1] / "prompts"
-MAX_OUTPUT_TOKENS = 16000
-BATCH_SIZE = 12  # criteria per call
+MAX_OUTPUT_TOKENS = 24000  # batches of 12 ran past 16,000 on detailed APIs
+BATCH_SIZE = 8  # criteria per call
 
 TAGS = {"functional", "positive", "negative", "authentication", "authorization",
         "boundary", "validation", "error-handling", "business-logic"}
@@ -51,12 +51,13 @@ def _is_date(v: str) -> bool:
 
 
 def _is_datetime(v: str) -> bool:
+    """RFC 3339 date-time, as OpenAPI's format means: date, time and a timezone (Z or ±hh:mm)."""
     from datetime import datetime
     try:
-        datetime.fromisoformat(v.replace("Z", "+00:00"))
-        return "T" in v or " " in v
+        parsed = datetime.fromisoformat(v.replace("Z", "+00:00"))
     except ValueError:
         return False
+    return ("T" in v or "t" in v) and parsed.tzinfo is not None
 
 
 def _is_uuid(v: str) -> bool:
@@ -77,7 +78,7 @@ FORMATS = {
 }
 
 
-def _body_problem(spec: dict, schema, body) -> str | None:
+def _body_problem(spec: dict, schema, body, partial: bool = False) -> str | None:
     """Why `body` is invalid under the request schema, or None if it is valid.
 
     Covers what acceptance tests use: required fields, property counts, JSON types, string
@@ -92,6 +93,8 @@ def _body_problem(spec: dict, schema, body) -> str | None:
     if not isinstance(schema, dict) or not isinstance(body, dict):
         return None
     props = {k: _resolve(spec, v) for k, v in (schema.get("properties") or {}).items()}
+    if partial:  # an expected subset of a response: only the values given are checked
+        return _values_problem(spec, props, body)
     for name in schema.get("required") or []:
         if name not in body:
             return f"required field {name!r} is missing"
@@ -103,13 +106,20 @@ def _body_problem(spec: dict, schema, body) -> str | None:
         extra = sorted(set(body) - set(props))
         if extra:
             return f"unknown field(s) {extra}"
+    return _values_problem(spec, props, body)
+
+
+def _values_problem(spec: dict, props: dict, body: dict, partial: bool = False) -> str | None:
+    import re
+
+    from ..validation.contract_validator import _resolve, _types
     json_type = {str: "string", bool: "boolean", int: "integer", float: "number",
                  list: "array", dict: "object", type(None): "null"}
     for name, value in body.items():
         rule = props.get(name)
-        if not isinstance(rule, dict):
-            continue
-        allowed = _types(spec, rule) | ({"null"} if "null" in str(rule.get("anyOf", "")) else set())
+        if not isinstance(rule, dict) or (isinstance(value, str) and VARIABLE.fullmatch(value)):
+            continue  # "{saved}" is replaced at run time by the saved value, with its own type
+        allowed = _types(spec, rule) | ({"null"} if _allows_null(spec, rule) else set())
         actual = json_type.get(type(value))
         if allowed and actual and actual not in allowed and not (actual == "integer" and "number" in allowed):
             return f"{name!r} is {actual}, the spec allows {'/'.join(sorted(allowed))}"
@@ -149,7 +159,82 @@ def _body_problem(spec: dict, schema, body) -> str | None:
                     return f"{name!r} is {value}, not a multiple of {step}"
         if "enum" in rule and value not in rule["enum"]:
             return f"{name!r} is not one of {rule['enum']}"
+        if isinstance(value, list):
+            lo, hi = rule.get("minItems"), rule.get("maxItems")
+            if lo is not None and len(value) < lo:
+                return f"{name!r} has {len(value)} item(s), fewer than the minimum {lo}"
+            if hi is not None and len(value) > hi:
+                return f"{name!r} has {len(value)} item(s), more than the maximum {hi}"
+            items = _resolve(spec, rule.get("items"))
+            for n, item in enumerate(value):
+                if isinstance(item, dict) and isinstance(items, dict):
+                    inner = _body_problem(spec, items, item, partial)
+                    if inner:
+                        return f"{name!r}[{n}]: {inner}"
+        if isinstance(value, dict) and (rule.get("properties") or rule.get("required")):
+            inner = _body_problem(spec, rule, value, partial)
+            if inner:
+                return f"{name!r}: {inner}"
     return None
+
+
+def _allows_null(spec: dict, rule: dict) -> bool:
+    """type: [T, "null"], nullable: true (OpenAPI 3.0), or anyOf/oneOf with a null branch."""
+    from ..validation.contract_validator import _resolve
+
+    t = rule.get("type")
+    if t == "null" or (isinstance(t, list) and "null" in t) or rule.get("nullable") is True:
+        return True
+    for key in ("anyOf", "oneOf"):
+        for sub in rule.get(key) or []:
+            sub = _resolve(spec, sub)
+            if isinstance(sub, dict) and _allows_null(spec, sub):
+                return True
+    return False
+
+
+def _without_placeholders(value):
+    """Drop expected values that are "{saved variable}" placeholders: they are filled in at run time."""
+    if isinstance(value, str) and VARIABLE.fullmatch(value):
+        return None
+    if isinstance(value, dict):
+        return {k: v2 for k, v in value.items() if (v2 := _without_placeholders(v)) is not None
+                or (v is None)}
+    if isinstance(value, list):
+        return [_without_placeholders(v) for v in value]
+    return value
+
+
+def _expectation_problem(spec: dict, op: dict, step) -> str | None:
+    """Why the expected success-response values are impossible under the response schema."""
+    from ..validation.contract_validator import _json_schema, _object
+
+    statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
+    codes = [str(c) for c in statuses if c is not None and 200 <= c < 300]
+    if not codes or len(codes) != len([c for c in statuses if c is not None]):
+        return None  # only check expectations that are purely about success responses
+    schema = _json_schema(spec, (op.get("responses") or {}).get(codes[0]))
+    if schema is None:
+        return None
+    props, _, is_array = _object(spec, schema)
+    if step.expect.json_subset is not None and isinstance(step.expect.json_subset, dict) and not is_array:
+        why = _values_problem(spec, props, _without_placeholders(step.expect.json_subset))
+        if why:
+            return why
+    if step.expect.json_each_subset is not None and isinstance(step.expect.json_each_subset, dict) and is_array:
+        return _values_problem(spec, props, _without_placeholders(step.expect.json_each_subset))
+    return None
+
+
+def _own_user(authorization: str) -> bool:
+    """True for a per-scenario test user (test-token-<name>, not the shared alice or bob).
+
+    A list a scenario's own user sees cannot be changed by other scenarios, so counting its
+    items is safe; a shared user's list, or an unauthenticated one, can be.
+    """
+    from .fixtures import TEST_USERS, TOKEN_PREFIX
+    token = authorization.removeprefix("Bearer ").strip()
+    return token.startswith(TOKEN_PREFIX) and token not in TEST_USERS.values()
 
 
 def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> bool:
@@ -174,6 +259,18 @@ def _literal_path_invalid(spec: dict, op: dict, template: str, path: str) -> boo
 def _route_patterns(spec: dict) -> list[tuple[str, re.Pattern, str]]:
     return [(method, re.compile("^" + re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(path)) + "$"), path)
             for method, path, _ in operations(spec)]
+
+
+MALFORMED = re.compile(r"malformed|invalid json|not (valid )?json|unparse|syntax", re.IGNORECASE)
+
+
+def _400_is_specified(bundle: SpecBundle, scenario) -> bool:
+    """A 400 for a well-formed body is possible only when the requirements define one for a rule
+    (an existing app refusing a whitespace-only field, say): a criterion the scenario names
+    states it. A declared 400 response proves nothing (generated specs declare one for bad JSON),
+    and a criterion about malformed JSON never counts, since scenario bodies are always valid JSON."""
+    texts = [c.text for c in bundle.criteria if c.id in set(scenario.criteria)]
+    return any(re.search(r"\b400\b", t) and not MALFORMED.search(t) for t in texts)
 
 
 def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[str] | None = None,
@@ -212,6 +309,11 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
             match = next(((m, p) for m, rx, p in routes if m == step.method and rx.match(path)), None)
             if match is None:
                 problems.append(f"{s.name!r} step {i}: {step.method} {step.path} is not in the spec")
+            if match is not None and (step.expect.json_subset is not None or step.expect.json_each_subset is not None):
+                why = _expectation_problem(bundle.openapi, bundle.openapi["paths"][match[1]][match[0].lower()], step)
+                if why:
+                    problems.append(f"{s.name!r} step {i}: expects a response the spec does not allow: {why}. "
+                                    "Use a saved variable such as \"{id}\" for values the server assigns")
             if match is not None and (step.expect.json_each_subset is not None or step.expect.json_length is not None):
                 from ..validation.contract_validator import _json_schema, _object
                 op = bundle.openapi["paths"][match[1]][match[0].lower()]
@@ -221,7 +323,8 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 if body_schema is not None and not is_list:
                     problems.append(f"{s.name!r} step {i}: checks the response as a list, but the spec says "
                                     f"{match[0]} {match[1]} returns an object; check its fields with json_subset")
-                elif step.expect.json_length is not None and "?" not in step.path:
+                elif (step.expect.json_length is not None and "?" not in step.path
+                      and not _own_user(step.headers.get("Authorization", ""))):
                     problems.append(f"{s.name!r} step {i}: counts the items of an unfiltered list, which depends "
                                     "on what other scenarios created; filter by a value only this scenario uses "
                                     "(for example a unique category) or use json_each_subset")
@@ -231,10 +334,10 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 if req is not None and not _literal_path_invalid(bundle.openapi, op, match[1], path):
                     why = _body_problem(bundle.openapi, req, step.body)
                     wanted = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
-                    if why is None and all(c == 422 for c in wanted):
-                        problems.append(f"{s.name!r} step {i}: expects 422, but every value it sends is "
-                                        "valid under the spec (check string lengths and limits)")
-                    elif why is not None and all(200 <= c < 300 for c in wanted):
+                    # Only this direction is sound. A body valid under the schema may still be
+                    # rejected by a business rule the schema cannot express (check-out before
+                    # check-in, overlapping bookings), so "valid body, expects 422" is not flagged.
+                    if why is not None and all(200 <= c < 300 for c in wanted):
                         problems.append(f"{s.name!r} step {i}: expects success, but the body is invalid "
                                         f"under the spec: {why}")
             used = set(VARIABLE.findall(step.path))
@@ -244,7 +347,7 @@ def check_scenarios(sfile: ScenarioFile, bundle: SpecBundle, *, required: set[st
                 # A literal like {todo_id} copied from the spec is a mistake: it must be saved first.
                 problems.append(f"{s.name!r} step {i}: uses {{{var}}} before any step saves it")
             statuses = step.expect.status if isinstance(step.expect.status, list) else [step.expect.status]
-            if step.sends_body and 400 in statuses:
+            if step.sends_body and 400 in statuses and not _400_is_specified(bundle, s):
                 problems.append(
                     f"{s.name!r} step {i}: expects 400, but scenario bodies are always sent as valid "
                     "JSON, so they cannot produce a malformed-JSON 400; the spec tests cover that. "
@@ -303,7 +406,7 @@ def _needs_auth(spec: dict) -> bool:
 
 
 def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
-                       max_attempts: int = 2) -> ScenarioFile:
+                       max_attempts: int = 2, extra: str = "", auth: AuthHeader | None = None) -> ScenarioFile:
     """Return checked scenarios for the contract, or raise ContractViolation.
 
     Criteria are handled in batches of BATCH_SIZE, one call each, so every answer stays well
@@ -320,7 +423,8 @@ def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
     for n, batch in enumerate(batches, 1):
         ids = [c.id for c in batch]
         taken = {s.name for s in scenarios}
-        user = (contract + f"\n\nWrite the scenarios for these criteria only: {', '.join(ids)}."
+        user = (contract + (f"\n\n{extra}" if extra else "")
+                + f"\n\nWrite the scenarios for these criteria only: {', '.join(ids)}."
                 + (f"\nThese scenario names are already used; do not reuse them: {', '.join(sorted(taken))}"
                    if taken else ""))
         part = gateway.ask_checked(run_id=run_id, stage=f"scenarios.{n}" if len(batches) > 1 else "scenarios",
@@ -330,8 +434,9 @@ def generate_scenarios(gateway: Gateway, *, run_id: str, bundle: SpecBundle,
                                    max_attempts=max_attempts, max_tokens=MAX_OUTPUT_TOKENS)
         scenarios += part.scenarios
     sfile = ScenarioFile(scenarios=scenarios)
-    # Spec tests on protected endpoints run as alice. Set by us, never by the model.
-    auth = AuthHeader(header="Authorization", value=bearer("alice")) if _needs_auth(bundle.openapi) else None
+    # Spec tests on protected endpoints run as alice (or the caller's choice). Never the model's.
+    if auth is None and _needs_auth(bundle.openapi):
+        auth = AuthHeader(header="Authorization", value=bearer("alice"))
     return ScenarioFile(auth=auth, scenarios=sfile.scenarios)
 
 

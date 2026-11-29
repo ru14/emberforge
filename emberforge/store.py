@@ -39,13 +39,19 @@ class Store:
         self.home.mkdir(parents=True, exist_ok=True)
         self.runs_dir = self.home / "runs"
         self.runs_dir.mkdir(exist_ok=True)
-        self.db = sqlite3.connect(self.home / "emberforge.db")
+        # timeout: several builds (the scale run) may write to the store at the same time
+        self.db = sqlite3.connect(self.home / "emberforge.db", timeout=60, check_same_thread=False)
         self.db.executescript(SCHEMA)
         for column in ("cached_tokens", "reasoning_tokens"):  # added after the first release
             try:
                 self.db.execute(f"ALTER TABLE model_calls ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:
                 pass  # already there
+        for column in ("author", "project", "kind"):  # who ran it, for which project, and how
+            try:
+                self.db.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
+            except sqlite3.OperationalError:
+                pass
 
     # runs -----------------------------------------------------------------
     def new_run(self) -> tuple[str, Path]:
@@ -58,6 +64,17 @@ class Store:
         )
         self.db.commit()
         return run_id, run_dir
+
+    def tag_run(self, run_id: str, *, author: str | None = None, project: str | None = None,
+                kind: str | None = None) -> None:
+        self.db.execute("UPDATE runs SET author = COALESCE(?, author), project = COALESCE(?, project),"
+                        " kind = COALESCE(?, kind) WHERE id = ?", (author, project, kind, run_id))
+        self.db.commit()
+
+    def list_runs(self) -> list[dict]:
+        cols = ("id", "created_at", "status", "author", "project", "kind")
+        return [dict(zip(cols, row)) for row in self.db.execute(
+            f"SELECT {', '.join(cols)} FROM runs ORDER BY created_at")]
 
     def finish_run(self, run_id: str, status: str, summary: dict) -> None:
         self.db.execute(

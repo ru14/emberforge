@@ -195,7 +195,8 @@ def test_prompt_matches_the_checks():
     prompt = (sg.PROMPTS / "scenarios.md").read_text()
     for tag in sg.TAGS:
         assert tag in prompt
-    for needle in ["test-token-alice", "test-token-bob", "test-token-invalid", "json_each_subset", "save"]:
+    for needle in ["test-token-<name>", "test-token-s12-a", "not-a-test-token", "its own users",
+                   "own dates", "json_each_subset", "save"]:
         assert needle in prompt
 
 
@@ -262,8 +263,6 @@ def post(body, status, name="boundary case"):
 
 
 @pytest.mark.parametrize("body, status, needle", [
-    ({"title": "d" * 100}, 422, "every value it sends is valid"),        # the real miscount
-    ({"title": "ok", "priority": 5}, 422, "every value it sends is valid"),
     ({"title": "d" * 101}, 201, "length 101, above the maximum 100"),
     ({"title": ""}, 201, "below the minimum 1"),
     ({"done": True}, 201, "required field 'title' is missing"),
@@ -357,9 +356,11 @@ def test_repeat_shorthand_feeds_the_boundary_checks(make_settings, tmp_path):
     gw, _, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, over])])
     sfile = sg.generate_scenarios(gw, run_id="r", bundle=bundle)
     assert [s for s in sfile.scenarios if s.name == "title of 101 is rejected"][0].steps[0].body["title"] == "a" * 101
-    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, at]), answer([*GOOD, at])])
-    with pytest.raises(ContractViolation):  # 100 is allowed, so expecting 422 is impossible
-        sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+    # A valid body expecting 422 is allowed: a business rule the schema cannot express may
+    # explain it (found by the benchmark: "check-out equal to check-in" is valid per field).
+    gw, sent, _ = scripted_gateway(make_settings, tmp_path, [answer([*GOOD, at])])
+    sg.generate_scenarios(gw, run_id="r", bundle=bundle)
+    assert len(sent) == 1
 
 
 def test_criteria_are_generated_in_batches(make_settings, tmp_path, monkeypatch):
@@ -409,3 +410,111 @@ def test_list_assertions_must_match_the_response_shape():
     ok = [get("/todos?category=only-mine", {"status": 200, "json_length": 0}, "filtered count"),
           get("/todos", {"status": 200, "json_each_subset": {"owner": "alice"}}, "each item")]
     assert problems_for([*GOOD, *ok], bundle) == []
+
+
+@pytest.mark.parametrize("rule", [
+    # Found by the benchmark: "set gpa to null" was rejected though the spec allows null.
+    {"type": ["number", "null"]},
+    {"type": "number", "nullable": True},
+    {"anyOf": [{"type": "number"}, {"type": "null"}]},
+])
+def test_nullable_fields_accept_null(rule):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": {"gpa": rule}}
+    assert _body_problem({}, schema, {"gpa": None}) is None
+    assert _body_problem({}, {"type": "object", "properties": {"gpa": {"type": "number"}}}, {"gpa": None})
+
+
+def test_valid_body_expecting_422_is_not_flagged():
+    """The benchmark's hotel and appointment APIs reject per-field-valid bodies by business rule."""
+    assert problems_for([*GOOD, post({"title": "d" * 100}, 422)], LIMITED_BUNDLE) == []
+
+
+@pytest.mark.parametrize("rule, value, valid", [
+    # Found by the benchmark: minItems was ignored ("empty items rejected" orders test).
+    ({"type": "array", "minItems": 1, "items": {"type": "object"}}, [], False),
+    ({"type": "array", "maxItems": 2}, [1, 2, 3], False),
+    ({"type": "array", "minItems": 1, "items": {"type": "object",
+      "properties": {"quantity": {"type": "integer", "minimum": 1}}}}, [{"quantity": 0}], False),
+    ({"type": "array", "minItems": 1, "items": {"type": "object",
+      "properties": {"quantity": {"type": "integer", "minimum": 1}}}}, [{"quantity": 2}], True),
+    ({"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}, {}, False),
+])
+def test_arrays_and_nested_objects(rule, value, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    assert (_body_problem({}, {"type": "object", "properties": {"f": rule}}, {"f": value}) is None) == valid
+
+
+@pytest.mark.parametrize("value, valid", [
+    # Found by the benchmark: a date-time without a timezone was accepted as valid.
+    ("2026-12-01T09:00:00Z", True), ("2026-12-01T09:00:00+05:30", True),
+    ("2026-12-01T09:00:00", False), ("2026-12-01", False),
+])
+def test_date_time_needs_a_timezone(value, valid):
+    from emberforge.testforge.scenariogen import _body_problem
+    schema = {"type": "object", "properties": {"start": {"type": "string", "format": "date-time"}}}
+    assert (_body_problem({}, schema, {"start": value}) is None) == valid
+
+
+def test_expected_response_values_must_fit_the_spec():
+    """Found by the whiteboard build: a test expected "book_id": 0 where ids start at 1, and a
+    repair changed the API to match. Placeholders like "{todo_id}" are not judged."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos/{todo_id}"]["get"]["responses"]["200"] = {"description": "ok", "content": {
+        "application/json": {"schema": {"type": "object", "properties": {
+            "id": {"type": "integer", "minimum": 1}, "title": {"type": "string", "maxLength": 100}}}}}}
+    bundle = SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)
+
+    def read(expect, name):
+        return sc(name, criteria=["AC-2"], steps=[
+            {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "t"},
+             "expect": {"status": 201}, "save": {"todo_id": "id"}},
+            {"method": "GET", "path": "/todos/{todo_id}", "headers": ALICE, "expect": expect}])
+    bad = problems_for([*GOOD, read({"status": 200, "json_subset": {"id": 0}}, "zero id")], bundle)
+    assert any("'id' is 0, below the minimum 1" in p for p in bad)
+    ok = [read({"status": 200, "json_subset": {"id": "{todo_id}", "title": "t"}}, "placeholder id"),
+          read({"status": 404, "json_subset": {"detail": "x"}}, "error body not judged")]
+    assert problems_for([*GOOD, *ok], bundle) == []
+
+
+def test_counting_a_scenarios_own_users_list_is_allowed():
+    """Found by the scale run: with per-scenario users, "a new user's list is empty" is safe."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos"]["get"] = {
+        "operationId": "list", "summary": "l", "security": [{"BearerAuth": []}],
+        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {
+            "type": "array", "items": {"type": "object"}}}}}, "401": {"description": "x"}}}
+    bundle = SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)
+
+    def count(token, name):
+        return sc(name, steps=[{"method": "GET", "path": "/todos", "headers": {"Authorization": token},
+                                "expect": {"status": 200, "json_length": 0}}])
+    assert problems_for([*GOOD, count("Bearer test-token-s7-a", "own user")], bundle) == []
+    shared = problems_for([*GOOD, count("Bearer test-token-alice", "shared user")], bundle)
+    assert any("counts the items of an unfiltered list" in p for p in shared)
+
+
+def test_a_400_the_requirements_state_is_allowed():
+    """Found checking a real app: it refuses a whitespace-only transcript with 400, as its README says."""
+    rule = SpecBundle(openapi=GOOD_SPEC, criteria=[*GOOD_CRITERIA, {
+        "id": "AC-3", "text": "A title that is only whitespace is refused with 400", "endpoints": ["POST /todos"]}])
+    blank = sc("whitespace title is 400", criteria=["AC-3"], tags=["validation"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "   "}, "expect": {"status": 400}}])
+    assert problems_for([*GOOD, blank], bundle=rule) == []
+    malformed = SpecBundle(openapi=GOOD_SPEC, criteria=[*GOOD_CRITERIA, {
+        "id": "AC-3", "text": "Malformed JSON returns 400", "endpoints": ["POST /todos"]}])
+    assert any("cannot produce a malformed-JSON 400" in p for p in problems_for([*GOOD, blank], bundle=malformed))
+
+
+def test_a_saved_id_in_the_body_takes_its_own_type():
+    """Found checking a real app: {"incident_id": "{incident_id}"} is sent as the saved integer."""
+    spec = copy.deepcopy(GOOD_SPEC)
+    spec["paths"]["/todos"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+        "type": "object", "required": ["title"],
+        "properties": {"title": {"type": "string"}, "parent_id": {"type": "integer"}}}
+    again = sc("second todo points at the first", tags=["business-logic"], steps=[
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "a"},
+         "expect": {"status": 201}, "save": {"first": "id"}},
+        {"method": "POST", "path": "/todos", "headers": ALICE, "json": {"title": "b", "parent_id": "{first}"},
+         "expect": {"status": 201}}])
+    assert problems_for([*GOOD, again], bundle=SpecBundle(openapi=spec, criteria=GOOD_CRITERIA)) == []

@@ -95,8 +95,12 @@ class DockerSandbox:
             self.tag,
         ]
 
-    def relay_args(self) -> list[str]:
-        """The relay container: reachable only from this machine, on a random port."""
+    def relay_args(self, target: str = APP_ALIAS) -> list[str]:
+        """The relay container: reachable only from this machine, on a random port.
+
+        target: the app's address on the private network. start() passes its IP address, so the
+        relay never depends on Docker's name lookup, which could lag after a network connect.
+        """
         return [
             "docker", "run", "-d", "--name", self.relay_name, "--label", self._owner,
             "-p", f"127.0.0.1::{CONTAINER_PORT}",
@@ -105,7 +109,7 @@ class DockerSandbox:
             RELAY_IMAGE,
             # The script is passed inline rather than mounted: macOS privacy rules can stop
             # Docker from reading files in folders such as Downloads or Documents.
-            "python", "-c", RELAY_SOURCE, "0.0.0.0", str(CONTAINER_PORT), APP_ALIAS, str(CONTAINER_PORT),
+            "python", "-c", RELAY_SOURCE, "0.0.0.0", str(CONTAINER_PORT), target, str(CONTAINER_PORT),
         ]
 
     def _docker(self, *args: str, what: str) -> str:
@@ -114,7 +118,27 @@ class DockerSandbox:
             raise SandboxError(f"{what} failed:\n{r.stderr[-4000:]}")
         return r.stdout.strip()
 
-    def start(self, timeout: float = 60.0) -> str:
+    def start(self, timeout: float = 60.0, attempts: int = 2) -> str:
+        """Build and start the app behind the relay; return its base URL.
+
+        If the app is running but unreachable through the relay, the whole setup is torn down and
+        started once more. An app that crashed is not retried: that is the app's fault.
+        """
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._start_once(timeout)
+            except SandboxError as exc:
+                if attempt == attempts or not getattr(exc, "app_was_running", False):
+                    raise
+
+        raise AssertionError("unreachable")
+
+    def _app_running(self) -> bool:
+        r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", self.name],
+                           capture_output=True, text=True)
+        return r.stdout.strip() == "true"
+
+    def _start_once(self, timeout: float) -> str:
         if not (self.app_dir / "Dockerfile").exists():
             raise SandboxError(f"No Dockerfile in {self.app_dir}")
         try:
@@ -123,14 +147,18 @@ class DockerSandbox:
             self._docker("network", "create", "--internal", "--label", self._owner, self.network,
                          what="creating the private network")
             self._docker(*self.run_args()[1:], what="starting the app container")
-            self._docker(*self.relay_args()[1:], what="starting the relay")
+            ip = self._docker("inspect", "-f", "{{(index .NetworkSettings.Networks \"%s\").IPAddress}}" % self.network,
+                              self.name, what="reading the app's address")
+            self._docker(*self.relay_args(ip or APP_ALIAS)[1:], what="starting the relay")
             self._docker("network", "connect", self.network, self.relay_name, what="connecting the relay")
             port = self._docker("port", self.relay_name, str(CONTAINER_PORT), what="reading the relay port")
             self.base_url = "http://" + port.splitlines()[0].replace("0.0.0.0", "127.0.0.1")
             try:
                 wait_until_healthy(self.base_url, timeout)
             except SandboxError as exc:
-                raise SandboxError(f"{exc}\nContainer logs:\n{self.logs()}") from None
+                error = SandboxError(f"{exc}\nContainer logs:\n{self.logs()}")
+                error.app_was_running = self._app_running()
+                raise error from None
         except BaseException:
             self.stop()  # never leave containers or networks behind
             raise

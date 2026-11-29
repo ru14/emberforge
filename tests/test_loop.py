@@ -103,12 +103,11 @@ def _run(tmp_path, project, answers):
 
 
 def test_a_repair_that_breaks_a_passing_test_is_rolled_back(tmp_path):
-    # Attempt 1 fixes both bugs but breaks the health check, which passed before.
-    # (Returning an empty list instead would not count: "every listed todo is alice's" is
-    # trivially true for an empty list, a weakness mutation testing is meant to expose.)
-    breaks_health = fixed_source().replace(
+    # Attempt 1 fixes nothing and breaks the health check, which passed before: a net loss.
+    # (A repair that breaks a test but fixes more is kept: see the net-gain test below.)
+    breaks_health = (SAMPLE / "app" / "main.py").read_text().replace(
         '    return {"status": "ok"}', '    raise HTTPException(500, "broken")')
-    assert breaks_health != fixed_source()
+    assert "broken" in breaks_health
     report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [breaks_health, fixed_source()])
 
     assert report.status == "verified", report.model_dump_json(include={"reasons", "failing_tests"}, indent=1)
@@ -132,3 +131,43 @@ def test_a_repair_that_changes_the_contract_is_rolled_back(tmp_path):
     assert any("[contract]" in x for x in report.rounds[1].regressed)
     assert "field 'id' is string, the spec says integer" in sent[1]
     assert "The running API matches the locked spec." in report.reasons
+
+
+def test_a_rejected_repair_is_retried_not_the_end(tmp_path):
+    """Found by the benchmark: one patch that failed the code checks stopped all repairs."""
+    forbidden = "import subprocess\n" + fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [forbidden, fixed_source()])
+    assert report.status == "verified", report.notes
+    assert any("attempt 1 was rejected before it was applied" in n for n in report.notes)
+    assert "was rejected before it was applied" in sent[1] and "'subprocess' is not allowed" in sent[1]
+
+
+def test_a_repair_that_breaks_start_up_is_rolled_back(tmp_path):
+    """Found by the benchmark: a repaired app that crashed on start-up stopped the whole run."""
+    crashes = fixed_source().replace('app = FastAPI(title="Todo API", version="1.0.0")',
+                                     'app = FastAPI(title="Todo API", version="1.0.0")\nraise RuntimeError("boom on start-up")')
+    assert crashes != fixed_source()
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [crashes, fixed_source()])
+    assert report.status == "verified", report.notes
+    assert report.rounds[1].rolled_back
+    assert "the app no longer started" in sent[1] and "boom on start-up" in sent[1]
+
+
+def test_a_first_draft_that_does_not_start_can_be_repaired(tmp_path):
+    project = _project(tmp_path, with_spec=False)
+    main = project / "app" / "main.py"
+    main.write_text(main.read_text().replace('bearer = HTTPBearer', 'raise RuntimeError("draft crash")\nbearer = HTTPBearer'))
+    report, sent = _run(tmp_path, project, [fixed_source()])
+    assert report.rounds[0].passed == 0 and report.rounds[0].total == 1
+    assert "the app starts" in sent[0] and "draft crash" in sent[0]
+    assert report.status == "verified", report.notes
+
+
+def test_a_repair_that_fixes_more_than_it_breaks_is_kept(tmp_path):
+    """Found by the benchmark: a repair taking 42 to 75 passing was rolled back for breaking 4."""
+    gain = fixed_source().replace('    return {"status": "ok"}', '    raise HTTPException(500, "broken")')
+    report, sent = _run(tmp_path, _project(tmp_path, with_spec=False), [gain, fixed_source()])
+    assert not report.rounds[1].rolled_back and report.rounds[1].regressed
+    assert any("kept as a net gain" in n for n in report.notes)
+    assert "passed before it and fail now" in sent[1] and "GET /health" in sent[1]
+    assert report.status == "verified"

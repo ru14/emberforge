@@ -1,0 +1,8 @@
+{
+  "started": "2026-11-28 20:36 PST",
+  "model": "muse-ember-1.0",
+  "reasoning_effort": "low",
+  "sandbox": "docker",
+  "repair_rounds": 3,
+  "schemathesis_examples": 15
+}

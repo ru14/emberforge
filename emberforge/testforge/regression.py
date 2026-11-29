@@ -1,9 +1,10 @@
 """Regression tracking: did a repair break anything that passed before it?
 
-Tests are matched by (kind, id) across rounds. A repair is kept only if it breaks nothing
-that passed in the best round so far and leaves at least as many tests passing. Otherwise
-the app is restored from that round's snapshot, and the next repair is told what the
-rejected attempt broke. The best round, not the last one, is what the run reports.
+Tests are matched by (kind, id) across rounds. A repair is kept if it breaks nothing and
+leaves at least as many tests passing, or if it passes strictly more tests overall without
+breaking any contract test (see Comparison.keep). Otherwise the app is restored from the best
+round's snapshot. Either way the next repair is told what broke. The best round, not the last
+one, is what the run reports.
 """
 from __future__ import annotations
 
@@ -28,8 +29,19 @@ class Comparison:
 
     @property
     def keep(self) -> bool:
-        """Keep the repair: nothing that passed broke, and nothing got worse overall."""
-        return not self.regressed and self.passed_after >= self.passed_before
+        """Keep the repair if it is no worse, or if it is a clear net gain that keeps the API.
+
+        - Nothing broke and at least as many pass: keep.
+        - Some tests broke, but strictly more pass overall and no contract test broke (the API
+          still matches the locked spec): keep, and tell the next repair what broke. Rejecting
+          a repair that took 42 passing tests to 75 because 4 broke left runs far worse off.
+        - Otherwise (a net loss, no gain, or API drift): roll back.
+        """
+        if not self.regressed:
+            return self.passed_after >= self.passed_before
+        if any(r.startswith("[contract]") for r in self.regressed):
+            return False
+        return self.passed_after > self.passed_before
 
 
 def compare(before: SuiteResult, after: SuiteResult) -> Comparison:

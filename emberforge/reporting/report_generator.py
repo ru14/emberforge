@@ -72,6 +72,12 @@ def _quality_markdown(r: Report) -> list[str]:
         out += [f"Tests: {t.scenarios} scenarios ({t.hidden_scenarios} hidden) cover {t.endpoints_covered} of "
                 f"{t.endpoints} endpoints and {t.criteria_covered} of {t.criteria} acceptance criteria.", ""]
         out += ["Coverage gaps:", *[f"- {g}" for g in t.gaps], ""] if t.gaps else ["No coverage gaps.", ""]
+    if q.requirements and q.requirements.checklist:
+        c = q.requirements.counts()
+        out += [f"Requirements coverage: {c.get('specified', 0)} specified, {c.get('partly', 0)} partly, "
+                f"{c.get('missing', 0)} missing (of {len(q.requirements.checklist)} areas)", "",
+                "| Area | Status | Evidence |", "|---|---|---|",
+                *[f"| {i.area} | {i.status} | {i.evidence.replace('|', '/')[:160]} |" for i in q.requirements.checklist], ""]
     if q.requirements and (q.requirements.assumptions or q.requirements.gaps):
         if q.requirements.assumptions:
             out += ["Assumptions SpecForge made:", *[f"- {a}" for a in q.requirements.assumptions], ""]

@@ -162,6 +162,10 @@ def check_document(spec: dict) -> SpecCheck:
         if isinstance(detail, dict) and detail.get("type") == "string":
             problems.append(f"{name}: its 422 response declares 'detail' as a string, but FastAPI "
                             "returns validation errors as an array of objects (loc, msg, type)")
+        for code in ("204", "304"):
+            if _json_schema(spec, (op.get("responses") or {}).get(code)) is not None:
+                problems.append(f"{name}: its {code} response declares a body, but a {code} response "
+                                "never has one; remove the content or use 200")
         if "requestBody" in op and "400" not in codes:
             # FastAPI answers a body that is not valid JSON with 400 before validation runs.
             problems.append(f"{name}: has a request body but does not declare a 400 response "
@@ -247,7 +251,33 @@ def _compare_fields(where: str, locked: dict, lspec: dict, live: dict, vspec: di
         if want and got and not (want & got):
             diffs.append(f"{where}: field {name!r} is {'/'.join(sorted(got))}, "
                          f"the spec says {'/'.join(sorted(want))}")
+            continue
+        lrules, vrules = _limits(lspec, lschema), _limits(vspec, live[name])
+        for key in sorted(set(lrules) & set(vrules)):  # only limits both declare: a change, not an omission
+            if key == "enum" and set(map(str, lrules[key])) != set(map(str, vrules[key])):
+                diffs.append(f"{where}: field {name!r} allows {sorted(map(str, vrules[key]))}, "
+                             f"the spec says {sorted(map(str, lrules[key]))}")
+            elif key != "enum" and lrules[key] != vrules[key]:
+                diffs.append(f"{where}: field {name!r} has {key} {vrules[key]}, the spec says {lrules[key]}")
     return diffs
+
+
+LIMIT_KEYS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength", "enum")
+
+
+def _limits(spec: dict, schema: Any) -> dict:
+    """The declared limits of a field, looking inside a nullable anyOf/oneOf branch."""
+    schema = _resolve(spec, schema)
+    if not isinstance(schema, dict):
+        return {}
+    found = {k: schema[k] for k in LIMIT_KEYS if k in schema and not isinstance(schema[k], bool)}
+    for key in ("anyOf", "oneOf"):
+        for sub in schema.get(key) or []:
+            sub = _resolve(spec, sub)
+            if isinstance(sub, dict) and sub.get("type") != "null":
+                found.update({k: sub[k] for k in LIMIT_KEYS if k in sub and k not in found
+                              and not isinstance(sub[k], bool)})
+    return found
 
 
 def compare_operation(method: str, path: str, lop: dict, lspec: dict, vop: dict, vspec: dict) -> list[str]:
@@ -285,7 +315,7 @@ def compare_operation(method: str, path: str, lop: dict, lspec: dict, vop: dict,
             if extra_required:
                 diffs.append(f"request body requires {extra_required}, which the spec makes optional")
 
-    if success and success[0] in vcodes:
+    if success and success[0] in vcodes and success[0] not in ("204", "304"):  # these never have a body
         lschema = _json_schema(lspec, (lop.get("responses") or {}).get(success[0]))
         vschema = _json_schema(vspec, (vop.get("responses") or {}).get(success[0]))
         if lschema is not None:
