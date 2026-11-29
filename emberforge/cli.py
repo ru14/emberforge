@@ -53,6 +53,12 @@ def main(argv: list[str] | None = None) -> int:
     be.add_argument("--max-examples", type=int, default=15, help="Schemathesis examples per endpoint")
     be.add_argument("--max-cost", type=float, default=2.0, help="stop before the next API once this much is spent")
 
+    mu = sub.add_parser("mutate", help="mutation-test a build run: do its locked tests catch small injected bugs?")
+    mu.add_argument("run_id", help="a run made by `emberforge build`")
+    mu.add_argument("--max", type=int, default=12, help="how many mutants to make")
+    mu.add_argument("--sandbox", choices=["docker", "local"], default="docker")
+    mu.add_argument("--unsafe-local", action="store_true", help="required with --sandbox local")
+
     tr = sub.add_parser("trace", help="export every model call as trace.jsonl plus a summary (for the submission)")
     tr.add_argument("--out", type=Path, default=Path("trace-export"), help="folder to write to")
     tr.add_argument("--no-content", action="store_true", help="leave out prompts and responses")
@@ -78,6 +84,14 @@ def main(argv: list[str] | None = None) -> int:
                   max_examples=args.max_examples, max_cost=args.max_cost,
                   log=lambda m: print(m, flush=True))  # flush: progress shows even when redirected to a file
         print((out / "results.md").read_text())
+        return 0
+    if args.cmd == "mutate":
+        if args.sandbox == "local" and not args.unsafe_local:
+            p.error("--sandbox local runs model-written code without isolation; add --unsafe-local")
+        from .quality.mutation import mutate_run
+        md = mutate_run(Store(settings.home).runs_dir / args.run_id, sandbox=args.sandbox, limit=args.max,
+                        log=lambda m: print(m, flush=True))
+        print(md.read_text())
         return 0
     if args.cmd == "trace":
         from . import trace

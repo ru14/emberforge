@@ -19,6 +19,7 @@ Start API in sandbox -> discover endpoints (OpenAPI) -> run visible tests
 | `emberforge/build.py` | `emberforge build`: requirements to verified API in one run |
 | `emberforge/trace.py` | Prompt and token trace of every billed call, and its export |
 | `emberforge/orchestrator.py` | Runs the test, repair and validate loop for one project |
+| `emberforge/quality/mutation.py` | Mutation testing of a verified build against its locked scenarios |
 | `emberforge/quality/` | Measured quality evidence: code quality before and after repair (Ruff, Bandit, Radon), test coverage per endpoint, requirements review |
 | `emberforge/reporting/html_report.py` | Self-contained `report.html` per run (no scripts, no server) |
 | `emberforge/testforge/regression.py` | Compares rounds test by test; a repair that breaks anything that passed is rolled back from a snapshot |
@@ -47,6 +48,8 @@ Every run's report also shows measured facts, never model-assigned scores, and s
 - **Requirements review:** what SpecForge had to assume, and what the requirements leave open for a person to decide. It comes from the same SpecForge call, at no extra cost.
 
 Each run writes `report.md` and a self-contained `report.html`.
+
+**Mutation testing** checks whether the tests would catch real bugs: `emberforge mutate <run id>` makes small changes to a verified build's code, one at a time (remove a check, flip a comparison, loosen a limit by one, swap + and -, return an empty list, change an error code), runs each in the sandbox against every locked scenario, and reports which were caught. A survivor is either a gap in the tests or an equivalent change that other code already covers; the report shows each survivor's one-line diff for review. No model calls. On the verified inventory build, the tests caught 9 of 12 mutants; of the 3 survivors, one was equivalent and two were real gaps (no test sends a negative `max_price`, or an id past the 32-bit limit).
 
 ## Two kinds of tests
 
