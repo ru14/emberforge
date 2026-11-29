@@ -35,6 +35,7 @@ def render_markdown(r: Report) -> str:
             kept = "rolled back" if rd.rolled_back else ("best" if rd.round == r.best_round else "yes")
             lines.append(f"| {rd.round} | {rd.passed}/{rd.total} | {len(rd.fixed)} | {len(rd.regressed)} | {kept} |")
         lines.append("")
+    lines += _quality_markdown(r)
     if r.notes:
         lines += ["## Notes", *[f"- {n}" for n in r.notes], ""]
     if r.failing_tests:
@@ -45,9 +46,46 @@ def render_markdown(r: Report) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _quality_markdown(r: Report) -> list[str]:
+    q = r.quality
+    if q is None:
+        return []
+    out = ["## Quality evidence", ""]
+    before, after = q.code_before, q.code_after
+    if after:
+        def col(x, attr):
+            return "not measured" if x is None else str(getattr(x, attr))
+        out += ["| Code | First draft | Reported code |", "|---|---|---|",
+                *[f"| {label} | {col(before, a)} | {col(after, a)} |" for label, a in (
+                    ("Lint issues (Ruff)", "lint_issues"), ("Security findings (Bandit)", "security_findings"),
+                    ("Serious security findings", "serious_security_findings"),
+                    ("Worst function complexity (Radon)", "max_complexity"),
+                    ("Maintainability index (Radon, 0-100)", "maintainability"), ("Lines", "lines"))], ""]
+        serious = [f for f in after.findings if f.tool == "bandit" and f.severity in ("MEDIUM", "HIGH")]
+        if serious:
+            out += ["**Serious security findings in the reported code:**", *[
+                f"- {f.code} ({f.severity}) {f.file}:{f.line}: {f.message}" for f in serious], ""]
+        if after.errors:
+            out += [f"Not measured: {'; '.join(after.errors)}", ""]
+    if q.tests:
+        t = q.tests
+        out += [f"Tests: {t.scenarios} scenarios ({t.hidden_scenarios} hidden) cover {t.endpoints_covered} of "
+                f"{t.endpoints} endpoints and {t.criteria_covered} of {t.criteria} acceptance criteria.", ""]
+        out += ["Coverage gaps:", *[f"- {g}" for g in t.gaps], ""] if t.gaps else ["No coverage gaps.", ""]
+    if q.requirements and (q.requirements.assumptions or q.requirements.gaps):
+        if q.requirements.assumptions:
+            out += ["Assumptions SpecForge made:", *[f"- {a}" for a in q.requirements.assumptions], ""]
+        if q.requirements.gaps:
+            out += ["Left open by the requirements:", *[f"- {g}" for g in q.requirements.gaps], ""]
+    return out
+
+
 def write_report(report: Report, run_dir: Path) -> Path:
-    """Write report.json and report.md into run_dir; return the Markdown path."""
+    """Write report.json, report.md and report.html into run_dir; return the Markdown path."""
+    from .html_report import render_html
+
     (run_dir / "report.json").write_text(report.model_dump_json(indent=2))
     md = run_dir / "report.md"
     md.write_text(render_markdown(report))
+    (run_dir / "report.html").write_text(render_html(report))
     return md

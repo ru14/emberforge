@@ -31,6 +31,8 @@ class SpecBundle(_Model):
     model_config = ConfigDict(extra="ignore")  # tolerate extra keys from the model
     openapi: dict[str, Any]
     criteria: list[AcceptanceCriterion] = Field(min_length=1)
+    assumptions: list[str] = Field(default=[], max_length=20)  # what SpecForge decided itself
+    gaps: list[str] = Field(default=[], max_length=20)         # what the requirements leave open
 
 
 class SpecCheck(_Model):
@@ -184,6 +186,67 @@ class CallCost(_Model):
     cost_usd: float = 0.0
 
 
+class Finding(_Model):
+    tool: str        # ruff, bandit
+    code: str        # rule id, e.g. F401, B105
+    severity: str    # ruff: "lint"; bandit: LOW / MEDIUM / HIGH
+    file: str
+    line: int
+    message: str
+
+
+class CodeQuality(_Model):
+    """Static analysis of the app's .py files. The code is parsed, never run."""
+    files: int = 0
+    lines: int = 0
+    lint_issues: int = 0
+    security_findings: int = 0
+    serious_security_findings: int = 0  # bandit MEDIUM or HIGH: always listed in full
+    max_complexity: int = 0             # radon cyclomatic complexity of the worst function
+    worst_function: str = ""
+    avg_complexity: float = 0.0
+    maintainability: float = 0.0        # radon maintainability index, 0-100 (higher is better)
+    findings: list[Finding] = []
+    errors: list[str] = []              # tools that could not run
+
+
+class EndpointCoverage(_Model):
+    endpoint: str
+    scenarios: int = 0
+    # None: not applicable to this endpoint (e.g. 403 on a public one); True/False: tested or not
+    success: bool | None = None
+    missing_auth: bool | None = None    # 401 tested
+    other_user: bool | None = None      # 403 tested
+    not_found: bool | None = None       # 404 tested
+    invalid_input: bool | None = None   # 422 tested
+    boundary: bool | None = None        # a boundary-tagged scenario exists
+
+
+class TestQuality(_Model):
+    __test__ = False
+    endpoints: int = 0
+    endpoints_covered: int = 0
+    criteria: int = 0
+    criteria_covered: int = 0
+    scenarios: int = 0
+    hidden_scenarios: int = 0
+    per_endpoint: list[EndpointCoverage] = []
+    gaps: list[str] = []
+
+
+class RequirementsReview(_Model):
+    """What SpecForge had to assume, and what the requirements leave open (same model call)."""
+    assumptions: list[str] = []
+    gaps: list[str] = []
+
+
+class QualityEvidence(_Model):
+    code_before: CodeQuality | None = None  # first draft, before any repair
+    code_after: CodeQuality | None = None   # the reported (best) code
+    tests: TestQuality | None = None
+    requirements: RequirementsReview | None = None
+
+
 class Report(_Model):
     run_id: str
     status: RunStatus
@@ -201,6 +264,7 @@ class Report(_Model):
     contract_checked: bool = False
     failed_stage: BuildStage | None = None  # set when a build stopped before testing finished
     final_app: str = ""                     # folder holding the reported (best) code
+    quality: QualityEvidence | None = None
     failing_tests: list[TestResult] = []
 
     @computed_field

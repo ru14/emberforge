@@ -26,7 +26,9 @@ from .exceptions import BudgetExceeded, ModelNotConfigured, PatchRejected, Sandb
 from .gateway import Gateway
 from .reporting.report_generator import write_report
 from .sandbox import DockerSandbox, LocalSandbox
-from .schemas import CallCost, Report, RoundRecord, ScenarioFile, SuiteResult
+from .quality import code_quality, test_quality
+from .schemas import (CallCost, QualityEvidence, Report, RequirementsReview, RoundRecord,
+                      ScenarioFile, SuiteResult)
 from .store import Store
 from .testforge import discover, regression, scenarios as sc
 from .testforge.runner import run_suite
@@ -56,6 +58,7 @@ def _test_round(*, sandbox: str, app_dir: Path, run_dir: Path, round_no: int, vi
         base = box.start()
         live_spec = discover.fetch_spec(base)
         if round_no == 0:
+            (run_dir / "live-spec.json").write_text(json.dumps(live_spec, indent=1))
             eps = discover.endpoints(live_spec)
             (run_dir / "endpoints.json").write_text(json.dumps(discover.as_dicts(eps), indent=2))
             log(f"Discovered {len(eps)} endpoints")
@@ -70,6 +73,21 @@ def _test_round(*, sandbox: str, app_dir: Path, run_dir: Path, round_no: int, vi
     finally:
         box.stop()
     return results, server_log
+
+
+def _evidence(*, run_dir: Path, app_dir: Path, locked_spec: dict | None, visible: list, hidden: list,
+              criteria: list[str] | None, requirements_review: RequirementsReview | None) -> QualityEvidence:
+    """Measured quality facts for the report. Nothing here calls the model."""
+    first_draft = run_dir / "snapshots" / "round-0"
+    spec = locked_spec
+    if spec is None and (run_dir / "live-spec.json").exists():
+        spec = json.loads((run_dir / "live-spec.json").read_text())  # hand-written project: its own spec
+    criteria = criteria if criteria is not None else sorted({c for s in visible + hidden for c in s.criteria})
+    return QualityEvidence(
+        code_before=code_quality.analyze(first_draft) if first_draft.exists() else None,
+        code_after=code_quality.analyze(app_dir),
+        tests=test_quality.measure(spec, criteria, visible, hidden) if spec else None,
+        requirements=requirements_review)
 
 
 def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
@@ -96,7 +114,9 @@ def run_project(project: Path, *, sandbox: str = "docker", max_rounds: int = 3,
 def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_dir: Path,
              visible: list, hidden: list, auth, requirements: str, locked_spec: dict | None,
              sandbox: str, max_rounds: int, max_examples: int, log: Log,
-             locks_ok: Callable[[], bool] | None = None, started: float | None = None) -> Report:
+             locks_ok: Callable[[], bool] | None = None, started: float | None = None,
+             criteria: list[str] | None = None,
+             requirements_review: RequirementsReview | None = None) -> Report:
     """Test, repair with rollback, hidden validation, quality gate, report.
 
     locks_ok: called just before hidden validation when the scenarios are locked.
@@ -177,6 +197,8 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
 
     gate = decide(visible=best, hidden=hidden_results, locks_ok=lock_state,
                   contract_checked=locked_spec is not None)
+    quality = _evidence(run_dir=run_dir, app_dir=app_dir, locked_spec=locked_spec, visible=visible,
+                        hidden=hidden, criteria=criteria, requirements_review=requirements_review)
     report = Report(
         run_id=run_id,
         status=gate.status,
@@ -194,6 +216,7 @@ def run_loop(*, store: Store, gateway: Gateway, run_id: str, run_dir: Path, app_
         best_round=best_round,
         contract_checked=locked_spec is not None,
         failing_tests=best.failures() + hidden_results.failures(),
+        quality=quality,
     )
     md = write_report(report, run_dir)
     store.finish_run(run_id, gate.status, report.model_dump(mode="json",

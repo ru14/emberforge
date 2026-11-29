@@ -56,3 +56,5 @@ def save_spec(bundle: SpecBundle, check: SpecCheck, run_dir: Path) -> None:
     (run_dir / "criteria.json").write_text(
         json.dumps([c.model_dump() for c in bundle.criteria], indent=2))
     (run_dir / "spec-check.json").write_text(check.model_dump_json(indent=2))
+    (run_dir / "requirements-review.json").write_text(json.dumps(
+        {"assumptions": bundle.assumptions, "gaps": bundle.gaps}, indent=2))
