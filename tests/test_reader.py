@@ -37,7 +37,7 @@ def test_attachment_parts(tmp_path):
 
 
 @pytest.mark.parametrize("name, data, needle", [
-    ("notes.txt", b"hello", "not an image or PDF"),
+    ("notes.txt", b"hello", "not an image, PDF or audio file"),
     ("empty.png", b"", "is empty"),
 ])
 def test_bad_files_are_refused(tmp_path, name, data, needle):
